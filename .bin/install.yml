@@ -78,7 +78,7 @@
       ansible.builtin.shell:
         cmd: |
           set -o pipefail
-          curl -LsSf https://astral.sh/uv/install.sh | sh
+          curl --proto '=https' --tlsv1.2 -LsSf https://astral.sh/uv/install.sh | sh
         executable: /bin/bash
       changed_when: true
       when: python_pkg_manager == "uv" and uv_check.rc != 0
@@ -253,17 +253,6 @@
         - go_check.rc == 0
         - not (go_tools_supported | default(false) | bool)
       tags: go-tools
-
-    - name: Initialize git submodules  # noqa: command-instead-of-module
-      ansible.builtin.shell:
-        cmd: >-
-          git --git-dir="{{ dotfiles_dir }}/.dotfiles"
-          --work-tree="{{ dotfiles_dir }}" submodule init &&
-          git --git-dir="{{ dotfiles_dir }}/.dotfiles"
-          --work-tree="{{ dotfiles_dir }}" submodule update
-      register: submodule_result
-      changed_when: "'Cloning into' in submodule_result.stderr or 'Submodule path' in submodule_result.stdout"
-      tags: git
 
     - name: Create necessary directories
       ansible.builtin.file:

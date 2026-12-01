@@ -1,55 +1,100 @@
-# Path to your oh-my-zsh installation
-export ZSH="$HOME/.oh-my-zsh"
+# Plain zsh setup (oh-my-zsh was removed; the prompt comes from airprompt,
+# see the end of this file).
 
-# Theme
-ZSH_THEME="robbyrussell"
+# ---------- History ----------
+HISTFILE="$HOME/.zsh_history"
+HISTSIZE=50000
+SAVEHIST=10000
+setopt extended_history       # record timestamp and duration
+setopt hist_expire_dups_first # drop duplicates first when trimming
+setopt hist_ignore_dups       # no consecutive duplicates
+setopt hist_ignore_space      # commands starting with a space are not saved
+setopt hist_verify            # show !-expansions before running them
+setopt share_history          # share history between sessions
 
-# Disable automatic updates
-zstyle ':omz:update' mode disabled
+# ---------- Directories ----------
+setopt auto_cd auto_pushd pushd_ignore_dups pushdminus
+alias -- -='cd -'
+alias ...='../..'
+alias ....='../../..'
 
-# Disable URL magic functions which can cause paste issues
-DISABLE_MAGIC_FUNCTIONS="true"
+# ---------- Completion ----------
+autoload -Uz compinit && compinit
+zmodload -i zsh/complist
+setopt complete_in_word always_to_end
+unsetopt menu_complete flowcontrol
+setopt auto_menu
+zstyle ':completion:*' menu select
+zstyle ':completion:*' matcher-list 'm:{[:lower:][:upper:]}={[:upper:][:lower:]}' 'r:|=*' 'l:|=* r:|=*'
+zstyle ':completion:*' list-colors ''
+zstyle ':completion:*' use-cache yes
+zstyle ':completion:*' cache-path "${XDG_CACHE_HOME:-$HOME/.cache}/zsh"
 
-# Show waiting dots during completion
-COMPLETION_WAITING_DOTS="true"
+# ---------- Key bindings ----------
+bindkey -e                                  # emacs mode, as oh-my-zsh set it
+autoload -Uz up-line-or-beginning-search down-line-or-beginning-search
+zle -N up-line-or-beginning-search
+zle -N down-line-or-beginning-search
+bindkey '^[[A' up-line-or-beginning-search  # Up: prefix history search
+bindkey '^[[B' down-line-or-beginning-search
+bindkey '^[OA' up-line-or-beginning-search
+bindkey '^[OB' down-line-or-beginning-search
+bindkey '^[[H' beginning-of-line            # Home
+bindkey '^[[F' end-of-line                  # End
+bindkey '^[[3~' delete-char                 # Delete
+bindkey '^[[1;5C' forward-word              # Ctrl-Right
+bindkey '^[[1;5D' backward-word             # Ctrl-Left
+autoload -Uz edit-command-line
+zle -N edit-command-line
+bindkey '^X^E' edit-command-line
 
-# Performance improvement for large git repositories
-DISABLE_UNTRACKED_FILES_DIRTY="true"
+# ---------- Misc ----------
+setopt interactive_comments
+autoload -Uz colors && colors
+alias ls='ls --color=tty'
+alias l='ls -lah'
+alias ll='ls -lh'
+alias la='ls -lAh'
+alias grep='grep --color=auto'
 
-# Carefully selected plugins for a balance of features and speed
-plugins=(
-    git
-    web-search
-    pip
-    jsontools
-    taskwarrior
-    systemd
-    colored-man-pages
-    colorize
-    command-not-found
-    dnf
-    dotenv
-)
+# A few git aliases from the oh-my-zsh git plugin.
+alias g='git'
+alias ga='git add'
+alias gst='git status'
+alias gd='git diff'
+alias gco='git checkout'
+alias gc='git commit --verbose'
+alias gp='git push'
+alias gl='git pull'
+alias glog='git log --oneline --decorate --graph'
 
-# Load docker plugins only when docker is installed (otherwise the docker
-# completion plugin errors with "command not found: docker").
-if command -v docker &>/dev/null; then
-    plugins+=(docker)
-    command -v docker-compose &>/dev/null && plugins+=(docker-compose)
+# colored-man-pages: color bold/underline in man pages via less.
+man() {
+    LESS_TERMCAP_mb=$'\e[1;31m' LESS_TERMCAP_md=$'\e[1;31m' \
+    LESS_TERMCAP_me=$'\e[0m'    LESS_TERMCAP_se=$'\e[0m' \
+    LESS_TERMCAP_so=$'\e[1;44;33m' LESS_TERMCAP_ue=$'\e[0m' \
+    LESS_TERMCAP_us=$'\e[1;32m' GROFF_NO_SGR=1 command man "$@"
+}
+
+# command-not-found: suggest the package that provides a missing command.
+if [ -r /etc/zsh_command_not_found ]; then
+    . /etc/zsh_command_not_found                          # Debian/Ubuntu
+elif [ -r /usr/libexec/pk-command-not-found ] && [ -r /etc/profile.d/PackageKit.sh ]; then
+    command_not_found_handler() {                         # Fedora/RHEL
+        /usr/libexec/pk-command-not-found "$@"
+    }
 fi
 
-# Load ssh-agent only when there is at least one SSH private key to manage
-# (avoids an unnecessary agent/passphrase prompt on machines without keys).
-if [ -n "$(find "$HOME/.ssh" -maxdepth 1 -name 'id_*' ! -name '*.pub' 2>/dev/null | head -1)" ]; then
-    plugins+=(ssh-agent)
+# ssh-agent: reuse one agent across shells, only when there is a private key.
+if [ -z "$SSH_AUTH_SOCK" ] && [ -n "$(find "$HOME/.ssh" -maxdepth 1 -name 'id_*' ! -name '*.pub' 2>/dev/null | head -1)" ]; then
+    _ssh_env="$HOME/.ssh/agent-env-$HOST"
+    [ -r "$_ssh_env" ] && . "$_ssh_env" >/dev/null
+    if [ -z "$SSH_AGENT_PID" ] || ! kill -0 "$SSH_AGENT_PID" 2>/dev/null; then
+        (umask 077; ssh-agent -s | sed '/^echo/d' >| "$_ssh_env")
+        . "$_ssh_env" >/dev/null
+    fi
+    unset _ssh_env
 fi
-
-# Load Oh My Zsh
-source $ZSH/oh-my-zsh.sh
-
-# Custom prompt (optional - only if you don't want to use the theme's prompt)
-# PROMPT='%F{green}%n@%m:%~%#%f '
-
 
 export MANPATH="/usr/local/man:$MANPATH"
 
@@ -66,15 +111,7 @@ export MANPATH="/usr/local/man:$MANPATH"
 # Compilation flags
 # export ARCHFLAGS="-arch x86_64"
  
-# Set personal aliases, overriding those provided by oh-my-zsh libs,
-# plugins, and themes. Aliases can be placed here, though oh-my-zsh
-# users are encouraged to define aliases within the ZSH_CUSTOM folder.
-# For a full list of active aliases, run `alias`.
-#
-# Example aliases
-# alias zshconfig="mate ~/.zshrc"
-# alias ohmyzsh="mate ~/.oh-my-zsh"
-# 
+# Personal aliases go here. For a full list of active aliases, run `alias`.
 
 
 #source $HOME/.profile
@@ -100,4 +137,13 @@ alias dotfiles="git --git-dir=$HOME/.dotfiles --work-tree=$HOME"
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"   # rustfmt, rust-analyzer, stylua
 export PATH="$HOME/go/bin:$PATH"                     # gopls, goimports, shfmt
 
-. "$HOME/.local/bin/env"                             # ~/.local/bin: prettier, black, pyright, ...
+[ -f "$HOME/.local/bin/env" ] && . "$HOME/.local/bin/env"   # ~/.local/bin: prettier, black, pyright, ...
+
+# ---------- Prompt ----------
+# airprompt (https://github.com/jvishnefske/airprompt, installed by
+# .bin/install.sh into ~/.cargo/bin); plain prompt when it is missing.
+if command -v airprompt >/dev/null; then
+    eval "$(airprompt init zsh)"
+else
+    PROMPT='%F{green}%n@%m%f:%F{blue}%~%f%# '
+fi

@@ -13,6 +13,7 @@ backup_dir    := env_var("HOME") + "/.dotfiles-backup"
 # Literal line written into shell rc files; $HOME must stay unexpanded.
 dotfiles_alias := 'alias dotfiles="git --git-dir=$HOME/.dotfiles --work-tree=$HOME"'
 airprompt_src := justfile_directory() + "/airprompt"
+airprompt_repo := "git@github.com:jvishnefske/airprompt.git"
 
 import 'recipes/coc.just'
 import 'recipes/cpp-docs.just'
@@ -107,7 +108,7 @@ install-uv:
         exit 1
     fi
     echo "Installing uv..."
-    curl -LsSf https://astral.sh/uv/install.sh | sh
+    curl --proto '=https' --tlsv1.2 -LsSf https://astral.sh/uv/install.sh | sh
     if [ -f "$HOME/.cargo/env" ]; then
         # shellcheck source=/dev/null
         source "$HOME/.cargo/env"
@@ -138,6 +139,18 @@ airprompt:
     #!/usr/bin/env bash
     set -eu
     src="{{airprompt_src}}"
+    # Private repo: clone over SSH, skip cleanly without access or in CI.
+    if [ ! -f "$src/Cargo.toml" ]; then
+        if [ -n "${CI:-}" ]; then
+            echo "CI detected: skipping airprompt clone (private repo, no SSH key)."
+        else
+            echo "Cloning airprompt into $src..."
+            GIT_TERMINAL_PROMPT=0 \
+            GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new}" \
+                git clone --quiet "{{airprompt_repo}}" "$src" \
+                || echo "Warning: could not clone {{airprompt_repo}} (no SSH access?)."
+        fi
+    fi
     if [ ! -f "$src/Cargo.toml" ]; then
         echo "Warning: $src not found, skipping airprompt."
         exit 0
