@@ -12,7 +12,7 @@ cd ~/.dotfiles
 
 ## Features
 
-- **Shell Configuration**: Zsh with Oh-My-Zsh, Bash, and shared profile settings
+- **Shell Configuration**: plain Zsh and Bash with the [airprompt](https://github.com/jvishnefske/airprompt) prompt, and shared profile settings
 - **Text Editors**: Vim and Neovim configurations with plugin management
 - **Git Configuration**: Personal Git settings and aliases
 - **Development Tools**: Python virtual environment wrapper, NATS tools
@@ -103,7 +103,6 @@ uvx --from ansible-core ansible-playbook ~/install.yml --tags vim,nvim
 ~/.vimrc            # Vim configuration
 ~/vim/              # Vim extras
 ~/nvim/             # Neovim configuration
-~/ohmyzsh/          # Oh-My-Zsh framework (submodule)
 ~/install.sh        # Bootstrap script
 ~/install.yml       # Ansible playbook
 ```

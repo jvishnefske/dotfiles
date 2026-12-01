@@ -25,30 +25,6 @@ setup_bare_repo() {
     git clone --bare "$DOTFILES_REPO" "$DOTFILES_DIR"
 }
 
-# Initialize git submodules (e.g. oh-my-zsh, which lives at ~/ohmyzsh and is
-# symlinked from ~/.oh-my-zsh). A bare-repo checkout does NOT pull submodules,
-# so without this step zsh fails on `source $ZSH/oh-my-zsh.sh`.
-init_submodules() {
-    echo "Initializing submodules..."
-    if dotfiles submodule update --init --recursive; then
-        echo "Submodules initialized."
-    else
-        echo "Warning: 'submodule update' failed; falling back to direct clones."
-        # Fallback: clone any registered-but-empty submodules directly.
-        dotfiles config --file "$HOME/.gitmodules" --get-regexp '^submodule\..*\.path$' 2>/dev/null \
-            | while read -r _key path; do
-                local url
-                url=$(dotfiles config --file "$HOME/.gitmodules" --get "submodule.$path.url" 2>/dev/null)
-                if [ -n "$url" ] && [ ! -e "$HOME/$path/.git" ] && [ -z "$(ls -A "$HOME/$path" 2>/dev/null)" ]; then
-                    echo "  Cloning $path from $url..."
-                    rmdir "$HOME/$path" 2>/dev/null || true
-                    git clone "$url" "$HOME/$path"
-                fi
-            done
-    fi
-    return 0
-}
-
 configure_bare_repo() {
     dotfiles config status.showUntrackedFiles no
 }
@@ -87,7 +63,7 @@ install_uv() {
     echo
     if [[ $REPLY =~ ^[Yy]$ ]]; then
         echo "Installing uv..."
-        curl -LsSf https://astral.sh/uv/install.sh | sh
+        curl --proto '=https' --tlsv1.2 -LsSf https://astral.sh/uv/install.sh | sh
         [ -f "$HOME/.cargo/env" ] && source "$HOME/.cargo/env"
         export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 
@@ -136,7 +112,6 @@ echo "=== Dotfiles installer ==="
 setup_bare_repo
 configure_bare_repo
 checkout_dotfiles
-init_submodules
 
 install_shell_alias "$HOME/.bashrc"
 install_shell_alias "$HOME/.zshrc"
