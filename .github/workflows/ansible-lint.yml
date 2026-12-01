@@ -11,11 +11,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      # Versions and hashes are locked in .github/requirements/ansible-lint.txt
+      # (regenerate with the uv command at its top); wheels only, no sdists.
       - name: Install ansible-lint
         run: |
-          pip install ansible-lint
+          python -m pip install --only-binary :all: --require-hashes -r .github/requirements/ansible-lint.txt
           # install.yml uses community.general modules (npm/cargo/homebrew);
           # the collection must be present for the syntax-check rule to resolve them.
           ansible-galaxy collection install community.general
