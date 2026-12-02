@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 set -e
 
 DOTFILES_REPO="https://github.com/jvishnefske/dotfiles.git"
@@ -63,9 +63,14 @@ install_uv() {
     echo
     if [[ $REPLY =~ ^[Yy]$ ]]; then
         echo "Installing uv..."
-        curl --proto '=https' --tlsv1.2 -LsSf https://astral.sh/uv/install.sh | sh
-        [ -f "$HOME/.cargo/env" ] && source "$HOME/.cargo/env"
-        export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+        if [ -e /etc/NIXOS ]; then
+            # Generic Linux binaries cannot run on NixOS; use nixpkgs.
+            nix profile add nixpkgs#uv 2>/dev/null || nix profile install nixpkgs#uv
+            export PATH="$HOME/.nix-profile/bin:$PATH"
+        else
+            curl --proto '=https' --tlsv1.2 -LsSf https://astral.sh/uv/install.sh | sh
+            export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+        fi
 
         if command -v uv &>/dev/null; then
             echo "uv installed successfully."
@@ -90,6 +95,7 @@ run_ansible() {
     echo "Running ansible playbook..."
     # Use the full 'ansible' package (not ansible-core) so the playbook's
     # community.general modules (npm, cargo, homebrew) are available.
+    [ -e /etc/NIXOS ] && export UV_PYTHON_PREFERENCE=only-system
     uvx --from ansible ansible-playbook "$playbook"
 }
 

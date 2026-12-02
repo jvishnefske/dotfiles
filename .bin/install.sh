@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 set -e
 
 # Bare repository dotfiles management
@@ -9,6 +9,19 @@ DOTFILES_DIR="$HOME/.dotfiles"
 BACKUP_DIR="$HOME/.dotfiles-backup"
 # shellcheck disable=SC2016
 DOTFILES_ALIAS='alias dotfiles="git --git-dir=$HOME/.dotfiles --work-tree=$HOME"'
+
+# ---------- Platform ----------
+
+# NixOS has no /bin/bash and cannot run generic dynamically linked Linux
+# binaries (curl-installed uv, rustup toolchains, PyPI binary wheels), so tools
+# come from nixpkgs into the user's nix profile instead.
+is_nixos() {
+    [ -e /etc/NIXOS ] || grep -qs '^ID=nixos' /etc/os-release
+}
+
+nix_profile_add() {
+    nix profile add "$@" 2>/dev/null || nix profile install "$@"
+}
 
 # ---------- Bare repo setup ----------
 
@@ -95,13 +108,14 @@ install_uv() {
     echo
     if [[ $REPLY =~ ^[Yy]$ ]]; then
         echo "Installing uv..."
-        curl --proto '=https' --tlsv1.2 -LsSf https://astral.sh/uv/install.sh | sh
-
-        if [ -f "$HOME/.cargo/env" ]; then
-            # shellcheck source=/dev/null
-            source "$HOME/.cargo/env"
+        if is_nixos; then
+            nix_profile_add nixpkgs#uv
+            export PATH="$HOME/.nix-profile/bin:$PATH"
+        else
+            curl --proto '=https' --tlsv1.2 -LsSf https://astral.sh/uv/install.sh | sh
+            # The installer puts uv in ~/.local/bin (older versions: ~/.cargo/bin).
+            export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
         fi
-        export PATH="$HOME/.cargo/bin:$PATH"
 
         if command -v uv &>/dev/null; then
             echo "uv installed successfully."
@@ -136,6 +150,10 @@ run_ansible() {
     # This installer already ensures uv is present, so use it as the Python
     # package manager (PDM's installer needs python3-venv, which isn't always
     # available). Override with PKG_MANAGER=pdm if you prefer PDM.
+    # On NixOS keep uv off its downloaded CPython builds, which cannot run there.
+    if is_nixos; then
+        export UV_PYTHON_PREFERENCE=only-system
+    fi
     uvx --from ansible ansible-playbook "$playbook" -e "pkg_manager=${PKG_MANAGER:-uv}"
 }
 
@@ -182,7 +200,12 @@ install_airprompt() {
     fi
 
     echo "Building and installing airprompt..."
-    if ! cargo install --locked --path "$AIRPROMPT_SRC"; then
+    local build=(cargo install --locked --path "$AIRPROMPT_SRC")
+    # NixOS ships no system C toolchain; borrow one from nixpkgs for linking.
+    if is_nixos && ! command -v cc &>/dev/null; then
+        build=(nix shell nixpkgs#gcc --command "${build[@]}")
+    fi
+    if ! "${build[@]}"; then
         echo "Warning: airprompt build failed, keeping the existing prompt."
         return 0
     fi
