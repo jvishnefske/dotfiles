@@ -1,3 +1,4 @@
+scriptencoding utf-8
 " ~/.vim/ale.vim — ALE flavor.
 " Switch to coc by repointing ~/.vimrc to ~/.vim/common.vim.
 
@@ -39,7 +40,10 @@ map <leader>m :make<CR>
 map <leader>p :CtrlP<CR>
 let g:ctrlp_map = '<c-p>'
 let g:ctrlp_cmd = 'CtrlP'
-autocmd BufEnter * if tabpagenr('$') == 1 && winnr('$') == 1 && exists('b:NERDTree') && b:NERDTree.isTabTree() | quit | endif
+augroup nerdtree_last_window
+  autocmd!
+  autocmd BufEnter * if tabpagenr('$') == 1 && winnr('$') == 1 && exists('b:NERDTree') && b:NERDTree.isTabTree() | quit | endif
+augroup END
 
 " ---- ALE ------------------------------------------------------------------
 " Completion sources: ALE (LSP) + snipMate snippets, merged into one popup.
