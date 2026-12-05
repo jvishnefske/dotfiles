@@ -86,7 +86,7 @@ install_alias() {
             echo ""
             echo "# Dotfiles bare repo alias"
             echo "$DOTFILES_ALIAS"
-        } >> "$shell_rc"
+        } >>"$shell_rc"
         echo "Added dotfiles alias to $shell_rc"
     fi
 }
@@ -236,7 +236,7 @@ install_airprompt_init() {
             echo ""
             echo "# airprompt prompt"
             echo "command -v airprompt >/dev/null && eval \"\$(airprompt init $shell)\""
-        } >> "$shell_rc"
+        } >>"$shell_rc"
         echo "Added airprompt init to $shell_rc"
     fi
 }
