@@ -101,6 +101,7 @@ run_ansible() {
 
 install_shell_alias() {
     local rc="$1"
+    # shellcheck disable=SC2016  # $HOME must reach the rc file unexpanded
     local alias_line='alias dotfiles="git --git-dir=$HOME/.dotfiles --work-tree=$HOME"'
 
     [ ! -f "$rc" ] && return 0
@@ -108,7 +109,7 @@ install_shell_alias() {
     if grep -qF 'alias dotfiles=' "$rc"; then
         echo "Dotfiles alias already present in $rc"
     else
-        printf '\n# Dotfiles bare repo alias\n%s\n' "$alias_line" >> "$rc"
+        printf '\n# Dotfiles bare repo alias\n%s\n' "$alias_line" >>"$rc"
         echo "Added dotfiles alias to $rc"
     fi
 }
