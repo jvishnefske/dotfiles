@@ -1,1 +1,6 @@
 vim-vint
+# vint 0.3.21 imports pkg_resources without declaring setuptools as a
+# dependency, and Python 3.12 no longer ships it. setuptools dropped
+# pkg_resources in 82.0.0, so cap it at the last version that has it. Revisit
+# when vint releases a build that does not need pkg_resources.
+setuptools<82

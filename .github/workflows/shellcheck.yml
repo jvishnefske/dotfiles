@@ -27,6 +27,14 @@ jobs:
       # unquoted $HOME and non-POSIX [[ ]] in .profile), and .zshrc is zsh,
       # which shellcheck does not parse at all. Fix those and they can move up
       # to the full shellcheck/shfmt gates above.
+      # Not on the runner image by default. Unpinned on purpose: this is the
+      # distro's own parser, and the thing being gated is .zshrc's syntax, not
+      # any particular zsh release.
+      - name: Install zsh
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zsh
+
       - name: Check shell rc syntax
         run: |
           bash -n .bashrc
