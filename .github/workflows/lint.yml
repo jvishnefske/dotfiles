@@ -33,7 +33,7 @@ jobs:
       - name: Install actionlint
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
-          curl -fsSLo "$RUNNER_TEMP/actionlint.tar.gz" \
+          curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSLo "$RUNNER_TEMP/actionlint.tar.gz" \
             "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
           echo "${ACTIONLINT_SHA256}  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum --check --strict
           tar -C "$RUNNER_TEMP/bin" -xzf "$RUNNER_TEMP/actionlint.tar.gz" actionlint
