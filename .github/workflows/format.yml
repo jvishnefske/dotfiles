@@ -1,0 +1,53 @@
+name: Format
+
+on:
+  push:
+    branches: [main, dev-bare-repo]
+  pull_request:
+    branches: [main]
+
+env:
+  # Pinned releases, verified by checksum: bump version and hash together so a
+  # new upstream release cannot silently change what this gate accepts.
+  SHFMT_VERSION: 3.13.1
+  SHFMT_SHA256: fb096c5d1ac6beabbdbaa2874d025badb03ee07929f0c9ff67563ce8c75398b1
+  STYLUA_VERSION: 2.5.2
+  STYLUA_SHA256: bcb0d855e91f102f28a370e850f8566b3b44b79e6274d806ea5246837c0fd5ab
+
+jobs:
+  format:
+    name: Format
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install shfmt and stylua
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+
+          curl -fsSLo "$RUNNER_TEMP/shfmt" \
+            "https://github.com/mvdan/sh/releases/download/v${SHFMT_VERSION}/shfmt_v${SHFMT_VERSION}_linux_amd64"
+          echo "${SHFMT_SHA256}  $RUNNER_TEMP/shfmt" | sha256sum --check --strict
+          install -m 0755 "$RUNNER_TEMP/shfmt" "$RUNNER_TEMP/bin/shfmt"
+
+          curl -fsSLo "$RUNNER_TEMP/stylua.zip" \
+            "https://github.com/JohnnyMorganz/StyLua/releases/download/v${STYLUA_VERSION}/stylua-linux-x86_64.zip"
+          echo "${STYLUA_SHA256}  $RUNNER_TEMP/stylua.zip" | sha256sum --check --strict
+          unzip -q -d "$RUNNER_TEMP/bin" "$RUNNER_TEMP/stylua.zip"
+          chmod +x "$RUNNER_TEMP/bin/stylua"
+
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      # 4-space indent, indented switch cases and binary operators at the start
+      # of a continuation line: the style these scripts are already written in.
+      # shfmt discovers shell files under .bin by shebang, so new ones are
+      # covered without touching this workflow.
+      #
+      # The rc files in the repo root (.bashrc, .profile, .zshrc) are not in
+      # scope yet; see the note in shellcheck.yml.
+      - name: Check shell formatting (shfmt)
+        run: shfmt --indent 4 --case-indent --binary-next-line --diff .bin
+
+      - name: Check Lua formatting (stylua)
+        run: stylua --check nvim
