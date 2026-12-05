@@ -446,6 +446,10 @@
       when: npm_check.rc == 0
       tags: ale, ale-npm
 
+    # pyright is deliberately absent from this list: it is installed above by
+    # "Install Python ALE tools" (uv tool), or from nixpkgs on NixOS. npm's
+    # global prefix is the same ~/.local, so installing it here too fails with
+    # EEXIST on ~/.local/bin/pyright.
     - name: Install ALE JS/TS fixers, linters and language servers (npm)
       community.general.npm:
         name: "{{ item }}"
@@ -456,7 +460,6 @@
         - eslint
         - typescript
         - typescript-language-server
-        - pyright
         - bash-language-server
         - yaml-language-server
         - vscode-langservers-extracted
