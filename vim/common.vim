@@ -1,3 +1,4 @@
+scriptencoding utf-8
 " ~/.vim/common.vim — coc.nvim flavor (the default).
 " Switch to ALE by repointing ~/.vimrc to ~/.vim/ale.vim.
 
@@ -36,7 +37,10 @@ map <leader>m :make<CR>
 map <leader>p :CtrlP<CR>
 let g:ctrlp_map = '<c-p>'
 let g:ctrlp_cmd = 'CtrlP'
-autocmd BufEnter * if tabpagenr('$') == 1 && winnr('$') == 1 && exists('b:NERDTree') && b:NERDTree.isTabTree() | quit | endif
+augroup nerdtree_last_window
+  autocmd!
+  autocmd BufEnter * if tabpagenr('$') == 1 && winnr('$') == 1 && exists('b:NERDTree') && b:NERDTree.isTabTree() | quit | endif
+augroup END
 
 " ---- coc.nvim -------------------------------------------------------------
 " The coc release bundle needs Node >= 20 (its ansi-styles dependency uses the
@@ -68,7 +72,7 @@ function! s:NodeMajor(node) abort
 endfunction
 
 " A path recorded by `just coc-node` (read above) wins; otherwise auto-detect.
-if !exists("g:coc_node_path")
+if !exists('g:coc_node_path')
   let g:coc_node_path = s:CocNodePath()
 endif
 
@@ -137,6 +141,9 @@ nmap <leader>f  <Plug>(coc-format)
 nmap <silent> [g <Plug>(coc-diagnostic-prev)
 nmap <silent> ]g <Plug>(coc-diagnostic-next)
 
-autocmd User CocJumpPlaceholder call CocActionAsync('showSignatureHelp')
+augroup coc_signature_help
+  autocmd!
+  autocmd User CocJumpPlaceholder call CocActionAsync('showSignatureHelp')
+augroup END
 
 let g:rustfmt_autosave = 0

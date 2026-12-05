@@ -1,5 +1,8 @@
 " i put the neocomplete settings here so i could try out you complete me.
-autocmd FileType python setlocal omnifunc=pythoncomplete#Complete
+augroup neocomplete_python_omnifunc
+  autocmd!
+  autocmd FileType python setlocal omnifunc=pythoncomplete#Complete
+augroup END
 let g:acp_enableAtStartup = 0
 " Use neocomplete.
 let g:neocomplete#enable_at_startup = 1
