@@ -45,7 +45,7 @@ def write_conf(home: str) -> str:
 
 
 class HsmError(RuntimeError):
-    pass
+    """A PKCS#11 token refused an operation or returned something unusable."""
 
 
 class Token:

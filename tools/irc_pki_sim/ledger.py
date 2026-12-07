@@ -38,9 +38,35 @@ from safepath import inside
 from pkicrypto import (cert_cn_ou, compress, decompress, message_digest, sha256,
                        verify_issued_by, verify_raw)
 
-ROLES = ("ca", "custodian", "secmgr", "developer", "service")
-AUTHORITY = {("issues", "cert"), ("issues", "revocation"), ("publishes", "cert"),
-             ("publishes", "release"), ("unlocks", "token"), ("switches", "token")}
+#: Verdict statuses. ``accepted``/``rejected`` are normal ceremony outcomes;
+#: ``violation``/``invalid`` make the log itself an error (see the module docstring).
+ACCEPTED, REJECTED, VIOLATION, INVALID = "accepted", "rejected", "violation", "invalid"
+
+ROLE_CA, ROLE_CUSTODIAN, ROLE_SECMGR = "ca", "custodian", "secmgr"
+ROLE_DEVELOPER, ROLE_SERVICE = "developer", "service"
+ROLES = (ROLE_CA, ROLE_CUSTODIAN, ROLE_SECMGR, ROLE_DEVELOPER, ROLE_SERVICE)
+
+#: Roles that enrol over IRC, may be revoked over IRC, and may veto a release.
+IRC_ENROLLED = (ROLE_DEVELOPER, ROLE_SECMGR)
+#: Roles whose certificate the ceremony itself issues.
+CEREMONY_ROLES = (ROLE_CA, ROLE_CUSTODIAN, ROLE_SERVICE)
+
+#: Actions only an authority may take; a rejected one is a log error.
+AUTHORITY = {(g.ISSUES, g.CERT), (g.ISSUES, g.REVOCATION), (g.PUBLISHES, g.CERT),
+             (g.PUBLISHES, g.RELEASE), (g.UNLOCKS, g.TOKEN), (g.SWITCHES, g.TOKEN)}
+
+#: Layout of a run directory, in one place so the writer and the readers agree.
+PKI_DIR, IRC_DIR = "pki", "irc"
+CERTS_DIR, CRL_DIR = "certs", "crl"
+ROOT_DER, ROSTER_JSON, ROSTER_SIG = "root.der", "roster.json", "roster.sig"
+SERVER_LOG, SCRIPT_JSON = "server.log", "script.json"
+ROSTER_CONTEXT = b"ircpki-roster/1\n"
+ROOT_REF = "root"               # the reference the CA publishes the root under
+HSM_REF_PREFIX = "hsm-"         # references naming a CA HSM replica
+DER_SUFFIX = ".der"
+
+#: IRC commands as they appear in a log line's cmd field.
+CMD_JOIN, CMD_PART, CMD_QUIT, CMD_PRIVMSG = "JOIN", "PART", "QUIT", "PRIVMSG"
 
 
 @dataclass(frozen=True)
@@ -66,11 +92,11 @@ class Verdict:
 
     @property
     def ok(self) -> bool:
-        return self.status == "accepted"
+        return self.status == ACCEPTED
 
     @property
     def is_error(self) -> bool:
-        return self.status in ("violation", "invalid")
+        return self.status in (VIOLATION, INVALID)
 
 
 @dataclass
@@ -109,6 +135,16 @@ class Release:
 Loader = Callable[[str], "bytes | None"]
 
 
+def cert_rel(serial: int | str) -> str:
+    """Path of an issued certificate, relative to the pki directory."""
+    return f"{CERTS_DIR}/{serial}{DER_SUFFIX}"
+
+
+def crl_rel(ref: str) -> str:
+    """Path of the CRL issued under ``ref``, relative to the pki directory."""
+    return f"{CRL_DIR}/{ref}{DER_SUFFIX}"
+
+
 class Ledger:
     def __init__(self, policy: Policy, roster: dict, root_der: bytes, load: Loader):
         self.policy = policy
@@ -131,7 +167,7 @@ class Ledger:
         self.next_serial = 2
         self.history: list[tuple[str, str, Verdict]] = []
         for name, serial in roster["ceremony_serials"].items():
-            der = load(f"certs/{serial}.der")
+            der = load(cert_rel(serial))
             if der is None:
                 raise ValueError(f"ceremony cert {serial} for {name} missing")
             self._add_cert(int(serial), name, der, ceremony=True)
@@ -154,7 +190,7 @@ class Ledger:
         self.certs[serial] = CertRec(serial, name, ou, cert.public_key(), der)
         self.latest[name] = serial
         self.next_serial = max(self.next_serial, serial + 1)
-        if ceremony and self.roles.get(name) not in ("ca", "custodian", "service"):
+        if ceremony and self.roles.get(name) not in CEREMONY_ROLES:
             raise ValueError("only ca, custodian and service certs come from the ceremony")
         return None
 
@@ -168,41 +204,47 @@ class Ledger:
     def role(self, name: str) -> str | None:
         return self.roles.get(name)
 
-    def _active_with_role(self, names: list[str], role: str) -> list[str]:
+    def active_with_role(self, names: list[str], role: str) -> list[str]:
+        """The distinct names in ``names`` that hold ``role`` with a live cert."""
         out = []
         for n in names:
             if n not in out and self.role(n) == role and self.active(n):
                 out.append(n)
         return out
 
+    def _quorum_met(self, subject: str, approvals: list[str]) -> bool:
+        """A security manager needs sm_approvals custodians; anyone else one
+        security manager."""
+        if self.role(subject) == ROLE_SECMGR:
+            return len(self.active_with_role(approvals, ROLE_CUSTODIAN)) >= self.policy.sm_approvals
+        return len(self.active_with_role(approvals, ROLE_SECMGR)) >= 1
+
     # ------------------------------------------------------------ readiness
     def cert_ready(self, ref: str) -> bool:
         r = self.requests.get(ref)
-        if not r or r.kind != "cert" or r.done or r.vetoed or not self.unlocked:
+        if not r or r.kind != g.CERT or r.done or r.vetoed or not self.unlocked:
             return False
         if self.active(r.subject):
             return False
-        if self.role(r.subject) == "secmgr":
-            return len(self._active_with_role(r.approvals, "custodian")) >= self.policy.sm_approvals
-        return len(self._active_with_role(r.approvals, "secmgr")) >= 1
+        return self._quorum_met(r.subject, r.approvals)
 
     def revocation_ready(self, ref: str) -> bool:
         r = self.requests.get(ref)
-        if not r or r.kind != "revocation" or r.done or not self.unlocked:
+        if not r or r.kind != g.REVOCATION or r.done or not self.unlocked:
             return False
         tgt = self.active(r.subject)
         if not tgt or tgt.serial != r.serial:
             return False
-        if self.role(r.subject) == "secmgr":
-            return len(self._active_with_role(r.approvals, "custodian")) >= self.policy.sm_approvals
-        return len(self._active_with_role([r.requester], "secmgr")) == 1
+        # A developer revocation rests on the requesting security manager alone.
+        approvals = r.approvals if self.role(r.subject) == ROLE_SECMGR else [r.requester]
+        return self._quorum_met(r.subject, approvals)
 
     def release_ready(self, ref: str) -> bool:
         rel = self.releases.get(ref)
         if not rel or rel.published or rel.vetoes:
             return False
-        return (len(self._active_with_role(rel.dev_approvals, "developer")) >= self.policy.release_m
-                and len(self._active_with_role(rel.sm_approvals, "secmgr")) >= 1)
+        return (len(self.active_with_role(rel.dev_approvals, ROLE_DEVELOPER)) >= self.policy.release_m
+                and len(self.active_with_role(rel.sm_approvals, ROLE_SECMGR)) >= 1)
 
     def pending(self) -> list[str]:
         return [ref for ref in self.requests
@@ -211,58 +253,74 @@ class Ledger:
     # ----------------------------------------------------------------- apply
     def apply(self, nick: str, text: str) -> Verdict:
         v = self._apply(nick, text)
-        if v.msg is not None and v.status != "invalid" and (v.msg.verb, v.msg.noun) in AUTHORITY \
-                and v.status == "rejected":
-            v.status = "violation"
+        # An authority that was merely "not allowed" is a breach, not a no-op.
+        if v.msg is not None and v.status == REJECTED and (v.msg.verb, v.msg.noun) in AUTHORITY:
+            v.status = VIOLATION
         self.history.append((nick, text, v))
         return v
 
-    def _apply(self, nick: str, text: str) -> Verdict:
+    def _well_formed(self, nick: str, text: str) -> tuple[g.Msg | None, Verdict | None]:
+        """Grammar, canonical form, nick binding, schema, signature presence and
+        roster membership. Returns (message, failure) with exactly one failure."""
         try:
             m = g.parse(text)
         except g.GrammarError as e:
-            return Verdict("invalid", f"grammar: {e}")
+            return None, Verdict(INVALID, f"grammar: {e}")
         if m.wire() != text:
-            return Verdict("invalid", "not in canonical form", m)
+            return m, Verdict(INVALID, "not in canonical form", m)
         if nick != m.actor:
-            return Verdict("invalid", f"spoken by {nick} but claims to be {m.actor}", m)
+            return m, Verdict(INVALID, f"spoken by {nick} but claims to be {m.actor}", m)
         err = g.check_schema(m)
         if err:
-            return Verdict("invalid", err, m)
-        if not m.sig or len(m.sig) != 128:
-            return Verdict("invalid", "missing or malformed signature", m)
+            return m, Verdict(INVALID, err, m)
+        if not m.sig or len(m.sig) != g.SIG_HEX_LEN:
+            return m, Verdict(INVALID, "missing or malformed signature", m)
         if self.role(m.actor) is None:
-            return Verdict("invalid", f"{m.actor} is not on the roster", m)
-        digest = message_digest(self.policy.channel, m.body())
-        sig = bytes.fromhex(m.sig)
-        if (m.verb, m.noun) == ("requests", "cert"):
+            return m, Verdict(INVALID, f"{m.actor} is not on the roster", m)
+        return m, None
+
+    def _signing_key(self, m: g.Msg) -> tuple[object | None, Verdict | None]:
+        """The key the sentence must verify against. An enrolment request is
+        signed by the very key it carries; everything else by the actor's cert."""
+        if self._is_enrolment(m):
             try:
-                pub = decompress(m.get("key"))
+                return decompress(m.get(g.KEY)), None
             except ValueError:
-                return Verdict("invalid", "key is not a P-256 point", m)
-        else:
-            s = self.latest.get(m.actor)
-            if s is None:
-                return Verdict("invalid", f"{m.actor} has no certificate to sign with", m)
-            pub = self.certs[s].pub
-        if not verify_raw(pub, digest, sig):
-            return Verdict("invalid", "bad signature", m)
-        if (m.verb, m.noun) != ("requests", "cert") and not self.active(m.actor):
-            return Verdict("rejected", f"{m.actor}'s certificate is revoked", m)
-        handler = getattr(self, f"_on_{m.verb}_{m.noun}")
-        reason = handler(m)
-        return Verdict("rejected", reason, m) if reason else Verdict("accepted", "", m)
+                return None, Verdict(INVALID, "key is not a P-256 point", m)
+        s = self.latest.get(m.actor)
+        if s is None:
+            return None, Verdict(INVALID, f"{m.actor} has no certificate to sign with", m)
+        return self.certs[s].pub, None
+
+    @staticmethod
+    def _is_enrolment(m: g.Msg) -> bool:
+        return (m.verb, m.noun) == (g.REQUESTS, g.CERT)
+
+    def _apply(self, nick: str, text: str) -> Verdict:
+        m, bad = self._well_formed(nick, text)
+        if bad is not None:
+            return bad
+        pub, bad = self._signing_key(m)
+        if bad is not None:
+            return bad
+        digest = message_digest(self.policy.channel, m.body())
+        if not verify_raw(pub, digest, bytes.fromhex(m.sig)):
+            return Verdict(INVALID, "bad signature", m)
+        if not self._is_enrolment(m) and not self.active(m.actor):
+            return Verdict(REJECTED, f"{m.actor}'s certificate is revoked", m)
+        reason = getattr(self, f"_on_{m.verb}_{m.noun}")(m)
+        return Verdict(REJECTED, reason, m) if reason else Verdict(ACCEPTED, "", m)
 
     # ---------------------------------------------------------- certificates
     def _on_publishes_cert(self, m: g.Msg) -> str | None:
-        if self.role(m.actor) != "ca" or m.ref != "root":
+        if self.role(m.actor) != ROLE_CA or m.ref != ROOT_REF:
             return "only the ca publishes the root"
-        if m.get("digest") != sha256(self.root_der).hex():
+        if m.get(g.DIGEST) != sha256(self.root_der).hex():
             return "digest does not match the pinned root"
         return None
 
     def _on_requests_cert(self, m: g.Msg) -> str | None:
-        if self.role(m.actor) not in ("developer", "secmgr"):
+        if self.role(m.actor) not in IRC_ENROLLED:
             return "only developers and the security manager enrol over irc"
         if m.target != m.actor:
             return "a cert can only be requested for oneself"
@@ -270,18 +328,26 @@ class Ledger:
             return "reference already used"
         if self.active(m.actor):
             return "already holds an active cert"
-        if any(compress(c.pub) == m.get("key") for c in self.certs.values()):
+        if any(compress(c.pub) == m.get(g.KEY) for c in self.certs.values()):
             return "key already certified"
-        self.requests[m.ref] = Request("cert", m.actor, m.actor, key=m.get("key"))
+        self.requests[m.ref] = Request(g.CERT, m.actor, m.actor, key=m.get(g.KEY))
         return None
 
+    def _approver_role_for(self, subject: str) -> str:
+        """Who may approve for ``subject``: custodians for the security
+        manager, the security manager for everyone else."""
+        return ROLE_CUSTODIAN if self.role(subject) == ROLE_SECMGR else ROLE_SECMGR
+
     def _cert_approver_ok(self, r: Request, who: str) -> bool:
-        need = "custodian" if self.role(r.subject) == "secmgr" else "secmgr"
-        return self.role(who) == need and who != r.subject
+        return self.role(who) == self._approver_role_for(r.subject) and who != r.subject
+
+    def _open_request(self, ref: str, kind: str) -> Request | None:
+        r = self.requests.get(ref)
+        return r if r and r.kind == kind and not r.done else None
 
     def _on_approves_cert(self, m: g.Msg) -> str | None:
-        r = self.requests.get(m.ref)
-        if not r or r.kind != "cert" or r.done:
+        r = self._open_request(m.ref, g.CERT)
+        if not r:
             return "no open cert request with that reference"
         if r.subject != m.target:
             return "request is for someone else"
@@ -293,8 +359,8 @@ class Ledger:
         return None
 
     def _on_rejects_cert(self, m: g.Msg) -> str | None:
-        r = self.requests.get(m.ref)
-        if not r or r.kind != "cert" or r.done or r.subject != m.target:
+        r = self._open_request(m.ref, g.CERT)
+        if not r or r.subject != m.target:
             return "no open cert request with that reference"
         if not self._cert_approver_ok(r, m.actor):
             return f"{m.actor} may not reject a cert for {r.subject}"
@@ -302,18 +368,18 @@ class Ledger:
         return None
 
     def _on_issues_cert(self, m: g.Msg) -> str | None:
-        if self.role(m.actor) != "ca":
+        if self.role(m.actor) != ROLE_CA:
             return "only the ca issues"
         r = self.requests.get(m.ref)
-        if not r or r.kind != "cert" or r.subject != m.target:
+        if not r or r.kind != g.CERT or r.subject != m.target:
             return "no matching cert request"
         if not self.cert_ready(m.ref):
             return "policy not satisfied for this cert"
-        serial = int(m.get("serial"))
+        serial = int(m.get(g.SERIAL))
         if serial != self.next_serial:
             return f"serial {serial} is not the next serial {self.next_serial}"
-        der = self.load(f"certs/{serial}.der")
-        if der is None or sha256(der).hex() != m.get("digest"):
+        der = self.load(cert_rel(serial))
+        if der is None or sha256(der).hex() != m.get(g.DIGEST):
             return "certificate file missing or digest mismatch"
         if compress(x509.load_der_x509_certificate(der).public_key()) != r.key:
             return "certificate key is not the requested key"
@@ -326,28 +392,26 @@ class Ledger:
     # ----------------------------------------------------------- revocation
     def _on_requests_revocation(self, m: g.Msg) -> str | None:
         tgt = self.active(m.target)
-        if not tgt or tgt.serial != int(m.get("serial")):
+        if not tgt or tgt.serial != int(m.get(g.SERIAL)):
             return "target has no active cert with that serial"
         if m.ref in self.requests:
             return "reference already used"
         trole = self.role(m.target)
-        if trole == "developer" and self.role(m.actor) != "secmgr":
-            return "only the security manager revokes developers"
-        if trole == "secmgr" and self.role(m.actor) != "custodian":
-            return "only custodians revoke the security manager"
-        if trole not in ("developer", "secmgr"):
+        if trole not in IRC_ENROLLED:
             return f"{trole} certs are not revocable over irc"
-        self.requests[m.ref] = Request("revocation", m.actor, m.target, serial=tgt.serial)
+        if self.role(m.actor) != self._approver_role_for(m.target):
+            return ("only custodians revoke the security manager" if trole == ROLE_SECMGR
+                    else "only the security manager revokes developers")
+        self.requests[m.ref] = Request(g.REVOCATION, m.actor, m.target, serial=tgt.serial)
         return None
 
     def _on_approves_revocation(self, m: g.Msg) -> str | None:
-        r = self.requests.get(m.ref)
-        if not r or r.kind != "revocation" or r.done:
+        r = self._open_request(m.ref, g.REVOCATION)
+        if not r:
             return "no open revocation with that reference"
-        if r.subject != m.target or r.serial != int(m.get("serial")):
+        if r.subject != m.target or r.serial != int(m.get(g.SERIAL)):
             return "revocation is for a different cert"
-        need = "custodian" if self.role(r.subject) == "secmgr" else "secmgr"
-        if self.role(m.actor) != need:
+        if self.role(m.actor) != self._approver_role_for(r.subject):
             return f"{m.actor} may not approve this revocation"
         if m.actor in r.approvals:
             return "already approved"
@@ -355,15 +419,16 @@ class Ledger:
         return None
 
     def _on_issues_revocation(self, m: g.Msg) -> str | None:
-        if self.role(m.actor) != "ca":
+        if self.role(m.actor) != ROLE_CA:
             return "only the ca revokes"
         r = self.requests.get(m.ref)
-        if not r or r.kind != "revocation" or r.subject != m.target or r.serial != int(m.get("serial")):
+        if not r or r.kind != g.REVOCATION or r.subject != m.target \
+                or r.serial != int(m.get(g.SERIAL)):
             return "no matching revocation request"
         if not self.revocation_ready(m.ref):
             return "policy not satisfied for this revocation"
-        der = self.load(f"crl/{m.ref}.der")
-        if der is None or sha256(der).hex() != m.get("digest"):
+        der = self.load(crl_rel(m.ref))
+        if der is None or sha256(der).hex() != m.get(g.DIGEST):
             return "crl file missing or digest mismatch"
         crl = x509.load_der_x509_crl(der)
         if not crl.is_signature_valid(self.root.public_key()):
@@ -382,15 +447,15 @@ class Ledger:
 
     # -------------------------------------------------------- token unlock
     def _on_requests_share(self, m: g.Msg) -> str | None:
-        if self.role(m.actor) != "ca":
+        if self.role(m.actor) != ROLE_CA:
             return "only the ca asks for shares"
         if m.ref in self.share_reqs:
             return "reference already used"
-        self.share_reqs[m.ref] = {"key": m.get("key"), "from": []}
+        self.share_reqs[m.ref] = {"key": m.get(g.KEY), "from": []}
         return None
 
     def _on_sends_share(self, m: g.Msg) -> str | None:
-        if self.role(m.actor) != "custodian":
+        if self.role(m.actor) != ROLE_CUSTODIAN:
             return "only custodians hold shares"
         req = self.share_reqs.get(m.ref)
         if req is None:
@@ -401,12 +466,12 @@ class Ledger:
         return None
 
     def _on_unlocks_token(self, m: g.Msg) -> str | None:
-        if self.role(m.actor) != "ca":
+        if self.role(m.actor) != ROLE_CA:
             return "only the ca unlocks"
         req = self.share_reqs.get(m.ref)
         if req is None:
             return "no share request with that reference"
-        got = self._active_with_role(req["from"], "custodian")
+        got = self.active_with_role(req["from"], ROLE_CUSTODIAN)
         if len(got) < self.policy.m:
             return f"only {len(got)} of {self.policy.m} required shares were sent"
         self.unlocked = True
@@ -414,28 +479,33 @@ class Ledger:
         return None
 
     def _on_switches_token(self, m: g.Msg) -> str | None:
-        if self.role(m.actor) != "ca" or not m.ref.startswith("hsm-"):
+        if self.role(m.actor) != ROLE_CA or not m.ref.startswith(HSM_REF_PREFIX):
             return "only the ca switches between its hsm replicas"
         self.switches.append(m.ref)
         return None
 
     # ------------------------------------------------------------ releases
+    def _open_release(self, ref: str) -> Release | None:
+        rel = self.releases.get(ref)
+        return rel if rel and not rel.published else None
+
     def _on_submits_release(self, m: g.Msg) -> str | None:
-        if self.role(m.actor) != "service":
+        if self.role(m.actor) != ROLE_SERVICE:
             return "only the release service submits"
         if m.ref in self.releases:
             return "reference already used"
-        self.releases[m.ref] = Release(m.get("version"), m.get("digest"), m.actor)
+        self.releases[m.ref] = Release(m.get(g.VERSION), m.get(g.DIGEST), m.actor)
         return None
 
     def _on_approves_release(self, m: g.Msg) -> str | None:
-        rel = self.releases.get(m.ref)
-        if not rel or rel.published:
+        rel = self._open_release(m.ref)
+        if not rel:
             return "no open release with that reference"
-        if m.get("digest") != rel.digest:
+        if m.get(g.DIGEST) != rel.digest:
             return "approval is for a different digest"
         role = self.role(m.actor)
-        bucket = {"developer": rel.dev_approvals, "secmgr": rel.sm_approvals}.get(role)
+        bucket = {ROLE_DEVELOPER: rel.dev_approvals,
+                  ROLE_SECMGR: rel.sm_approvals}.get(role)
         if bucket is None:
             return f"{role} may not approve releases"
         if m.actor in bucket:
@@ -444,19 +514,19 @@ class Ledger:
         return None
 
     def _on_rejects_release(self, m: g.Msg) -> str | None:
-        rel = self.releases.get(m.ref)
-        if not rel or rel.published:
+        rel = self._open_release(m.ref)
+        if not rel:
             return "no open release with that reference"
-        if self.role(m.actor) not in ("developer", "secmgr"):
+        if self.role(m.actor) not in IRC_ENROLLED:
             return "only developers and the security manager can veto"
         rel.vetoes.append(m.actor)
         return None
 
     def _on_publishes_release(self, m: g.Msg) -> str | None:
-        if self.role(m.actor) != "service":
+        if self.role(m.actor) != ROLE_SERVICE:
             return "only the release service publishes"
         rel = self.releases.get(m.ref)
-        if not rel or rel.version != m.get("version") or rel.digest != m.get("digest"):
+        if not rel or rel.version != m.get(g.VERSION) or rel.digest != m.get(g.DIGEST):
             return "no matching release"
         if not self.release_ready(m.ref):
             return "release quorum not met"
@@ -527,38 +597,45 @@ class LogEntry:
     hash: str
 
 
+LOG_FIELDS = 7           # seq, ts, cmd, nick, target, text, hash
+
+
+def _check_line(lineno: int, parts: list[str], prev: str, last_ts: str) -> list[str]:
+    """Everything that can be wrong with one already-split log line."""
+    errors = []
+    if parts[6] != chain(prev, "\t".join(parts[:6])):
+        errors.append(f"line {lineno}: hash chain broken")
+    if int(parts[0]) != lineno:
+        errors.append(f"line {lineno}: sequence number {parts[0]}")
+    if parts[1] < last_ts:
+        errors.append(f"line {lineno}: timestamp goes backwards")
+    return errors
+
+
 def read_log(run_dir: str) -> tuple[list[LogEntry], list[str]]:
     """Read and chain-check <run_dir>/irc/server.log."""
-    entries, errors = [], []
+    entries: list[LogEntry] = []
+    errors: list[str] = []
     prev, last_ts = GENESIS, ""
-    with open(inside(run_dir, "irc", "server.log"), encoding="utf-8") as f:
+    with open(inside(run_dir, IRC_DIR, SERVER_LOG), encoding="utf-8") as f:
         for lineno, line in enumerate(f, 1):
             parts = line.rstrip("\n").split("\t")
-            if len(parts) != 7:
-                errors.append(f"line {lineno}: expected 7 fields, got {len(parts)}")
+            if len(parts) != LOG_FIELDS:
+                errors.append(f"line {lineno}: expected {LOG_FIELDS} fields, got {len(parts)}")
                 continue
-            content = "\t".join(parts[:6])
-            want = chain(prev, content)
-            if parts[6] != want:
-                errors.append(f"line {lineno}: hash chain broken")
-            prev = parts[6]
-            if int(parts[0]) != lineno:
-                errors.append(f"line {lineno}: sequence number {parts[0]}")
-            if parts[1] < last_ts:
-                errors.append(f"line {lineno}: timestamp goes backwards")
-            last_ts = parts[1]
-            entries.append(LogEntry(int(parts[0]), parts[1], parts[2], parts[3], parts[4],
-                                    parts[5], parts[6]))
+            errors += _check_line(lineno, parts, prev, last_ts)
+            prev, last_ts = parts[6], parts[1]
+            entries.append(LogEntry(int(parts[0]), *parts[1:]))
     return entries, errors
 
 
 def load_roster(pki_dir: str, root_pub) -> dict:
     """roster.json is signed by the root key at the ceremony (roster.sig)."""
-    with open(inside(pki_dir, "roster.json"), "rb") as f:
+    with open(inside(pki_dir, ROSTER_JSON), "rb") as f:
         raw = f.read()
-    with open(inside(pki_dir, "roster.sig")) as f:
+    with open(inside(pki_dir, ROSTER_SIG)) as f:
         sig = bytes.fromhex(f.read().strip())
-    if not verify_raw(root_pub, sha256(b"ircpki-roster/1\n" + raw), sig):
+    if not verify_raw(root_pub, sha256(ROSTER_CONTEXT + raw), sig):
         raise ValueError("roster signature does not verify against the root")
     return json.loads(raw)
 

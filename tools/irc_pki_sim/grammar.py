@@ -31,16 +31,31 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-VERBS = ("requests", "approves", "rejects", "issues", "submits",
-         "publishes", "sends", "unlocks", "switches")
+# The vocabulary as named constants: every other module in the package speaks
+# in these rather than in bare string literals, so a typo is a NameError here
+# instead of a silently unmatched comparison there.
+REQUESTS, APPROVES, REJECTS, ISSUES = "requests", "approves", "rejects", "issues"
+SUBMITS, PUBLISHES = "submits", "publishes"
+SENDS, UNLOCKS, SWITCHES = "sends", "unlocks", "switches"
+
+CERT, REVOCATION, RELEASE, SHARE, TOKEN = "cert", "revocation", "release", "share", "token"
+
+FOR, SERIAL, VERSION, WITH, BECAUSE = "for", "serial", "version", "with", "because"
+KEY, DIGEST, SECRET = "key", "digest", "secret"
+
+VERBS = (REQUESTS, APPROVES, REJECTS, ISSUES, SUBMITS,
+         PUBLISHES, SENDS, UNLOCKS, SWITCHES)
 ARTICLES = ("a", "an", "the")
-NOUNS = ("cert", "revocation", "release", "share", "token")
-CLAUSE_WORDS = ("for", "serial", "version", "with", "because")
-WITH_WORDS = ("key", "digest", "secret")
+NOUNS = (CERT, REVOCATION, RELEASE, SHARE, TOKEN)
+CLAUSE_WORDS = (FOR, SERIAL, VERSION, WITH, BECAUSE)
+WITH_WORDS = (KEY, DIGEST, SECRET)
 RESERVED = frozenset(VERBS + ARTICLES + NOUNS + CLAUSE_WORDS + WITH_WORDS + ("signed",))
 
 EPS = "ε"
 EOF = "$"
+
+MAX_SENTENCE = 400       # characters; a ceremony sentence never needs more
+SIG_HEX_LEN = 128        # a P-256 raw (r||s) signature as hex
 
 # Grammar: nonterminal -> list of productions (tuples of symbols).
 # A symbol is a nonterminal name, a token class (IDENT, REF, HEX, NUM,
@@ -52,9 +67,9 @@ GRAMMAR: dict[str, list[tuple[str, ...]]] = {
     "Noun": [(n,) for n in NOUNS],
     "Clauses": [("Comma", "Clause", "Clauses"), ()],
     "Comma": [(",",), ()],
-    "Clause": [("for", "IDENT"), ("serial", "NUM"), ("version", "VERSION"),
-               ("with", "With"), ("because", "IDENT", "Words")],
-    "With": [("key", "HEX"), ("digest", "HEX"), ("secret", "HEX")],
+    "Clause": [(FOR, "IDENT"), (SERIAL, "NUM"), (VERSION, "VERSION"),
+               (WITH, "With"), (BECAUSE, "IDENT", "Words")],
+    "With": [(KEY, "HEX"), (DIGEST, "HEX"), (SECRET, "HEX")],
     "Words": [("IDENT", "Words"), ()],
     "Sig": [(";", "signed", "HEX"), ()],
 }
@@ -69,7 +84,7 @@ class GrammarError(ValueError):
 
 _TOKEN_RE = re.compile(r"""
     (?P<ws>\s+)
-  | (?P<REF>\#[a-z0-9][a-z0-9-]{0,47})
+  | (?P<REF>#[a-z0-9][a-z0-9-]{0,47})
   | (?P<HEX>[0-9a-f]{32,256}(?![0-9a-z]))
   | (?P<VERSION>\d{1,6}(?:\.\d{1,6}){1,3}(?![0-9a-z]))
   | (?P<NUM>\d{1,12}(?![0-9a-z]))
@@ -86,8 +101,8 @@ class Token:
 
 
 def tokenize(text: str) -> list[Token]:
-    if len(text) > 400:
-        raise GrammarError("sentence longer than 400 characters")
+    if len(text) > MAX_SENTENCE:
+        raise GrammarError(f"sentence longer than {MAX_SENTENCE} characters")
     out: list[Token] = []
     i = 0
     while i < len(text):
@@ -113,17 +128,22 @@ def _is_nt(sym: str) -> bool:
     return sym in GRAMMAR
 
 
+def _widen_first(first: dict[str, set[str]]) -> bool:
+    """One fixed-point pass over FIRST; True when some set grew."""
+    changed = False
+    for nt, prods in GRAMMAR.items():
+        for prod in prods:
+            f = first_of_seq(prod, first)
+            if not f <= first[nt]:
+                first[nt] |= f
+                changed = True
+    return changed
+
+
 def first_sets() -> dict[str, set[str]]:
     first: dict[str, set[str]] = {nt: set() for nt in GRAMMAR}
-    changed = True
-    while changed:
-        changed = False
-        for nt, prods in GRAMMAR.items():
-            for prod in prods:
-                f = first_of_seq(prod, first)
-                if not f <= first[nt]:
-                    first[nt] |= f
-                    changed = True
+    while _widen_first(first):
+        pass
     return first
 
 
@@ -140,23 +160,43 @@ def first_of_seq(seq: tuple[str, ...], first: dict[str, set[str]]) -> set[str]:
     return out
 
 
+def _follow_from_prod(nt: str, prod: tuple[str, ...], first: dict[str, set[str]],
+                      follow: dict[str, set[str]]) -> bool:
+    """Propagate FOLLOW through one production; True when some set grew."""
+    changed = False
+    for i, sym in enumerate(prod):
+        if not _is_nt(sym):
+            continue
+        rest = first_of_seq(prod[i + 1:], first)
+        add = (rest - {EPS}) | (follow[nt] if EPS in rest else set())
+        if not add <= follow[sym]:
+            follow[sym] |= add
+            changed = True
+    return changed
+
+
+def _widen_follow(first: dict[str, set[str]], follow: dict[str, set[str]]) -> bool:
+    changed = False
+    for nt, prods in GRAMMAR.items():
+        for prod in prods:
+            # No short-circuiting: every production must run on every pass.
+            changed = _follow_from_prod(nt, prod, first, follow) or changed
+    return changed
+
+
 def follow_sets(first: dict[str, set[str]]) -> dict[str, set[str]]:
     follow: dict[str, set[str]] = {nt: set() for nt in GRAMMAR}
     follow[START].add(EOF)
-    changed = True
-    while changed:
-        changed = False
-        for nt, prods in GRAMMAR.items():
-            for prod in prods:
-                for i, sym in enumerate(prod):
-                    if not _is_nt(sym):
-                        continue
-                    rest = first_of_seq(prod[i + 1:], first)
-                    add = (rest - {EPS}) | (follow[nt] if EPS in rest else set())
-                    if not add <= follow[sym]:
-                        follow[sym] |= add
-                        changed = True
+    while _widen_follow(first, follow):
+        pass
     return follow
+
+
+def lookaheads_of(nt: str, prod: tuple[str, ...], first: dict[str, set[str]],
+                  follow: dict[str, set[str]]) -> set[str]:
+    """The terminals that select ``prod`` for ``nt``."""
+    f = first_of_seq(prod, first)
+    return (f - {EPS}) | (follow[nt] if EPS in f else set())
 
 
 def build_table() -> dict[tuple[str, str], tuple[str, ...]]:
@@ -165,15 +205,17 @@ def build_table() -> dict[tuple[str, str], tuple[str, ...]]:
     table: dict[tuple[str, str], tuple[str, ...]] = {}
     for nt, prods in GRAMMAR.items():
         for prod in prods:
-            f = first_of_seq(prod, first)
-            lookaheads = (f - {EPS}) | (follow[nt] if EPS in f else set())
-            for la in lookaheads:
-                key = (nt, la)
-                if key in table and table[key] != prod:
-                    raise AssertionError(f"grammar is not LL(1): conflict at {key}: "
-                                         f"{table[key]} vs {prod}")
-                table[key] = prod
+            for la in lookaheads_of(nt, prod, first, follow):
+                _claim(table, (nt, la), prod)
     return table
+
+
+def _claim(table: dict[tuple[str, str], tuple[str, ...]], key: tuple[str, str],
+           prod: tuple[str, ...]) -> None:
+    if key in table and table[key] != prod:
+        raise AssertionError(f"grammar is not LL(1): conflict at {key}: "
+                             f"{table[key]} vs {prod}")
+    table[key] = prod
 
 
 TABLE = build_table()
@@ -185,6 +227,29 @@ class Node:
     children: list["Node | Token"] = field(default_factory=list)
 
 
+Frame = tuple[str, "Node | None"]
+
+
+def _shift(sym: str, tok: Token, parent: Node) -> None:
+    """Consume one terminal, hanging it under its parent node."""
+    if tok.kind != sym:
+        raise GrammarError(f"expected {sym!r} at {tok.pos}, got {tok.value or 'end'!r}")
+    parent.children.append(tok)
+
+
+def _expand(sym: str, tok: Token, parent: Node | None, root: Node,
+            stack: list[Frame]) -> None:
+    """Replace a nonterminal with the production TABLE selects for the lookahead."""
+    prod = TABLE.get((sym, tok.kind))
+    if prod is None:
+        raise GrammarError(f"unexpected {tok.value or 'end'!r} at {tok.pos} while reading {sym}")
+    node = root if parent is None else Node(sym)
+    if parent is not None:
+        parent.children.append(node)
+    for s in reversed(prod):
+        stack.append((s, node))
+
+
 def parse_tree(text: str) -> Node:
     """Predictive LL(1) parse driven only by TABLE. Raises GrammarError."""
     toks = tokenize(text)
@@ -192,7 +257,7 @@ def parse_tree(text: str) -> Node:
     pos = 0
     # Each stack entry carries the parent node the matched symbol is appended
     # to; the start symbol's "parent" is None, meaning it *is* the root.
-    stack: list[tuple[str, Node | None]] = [(EOF, root), (START, None)]
+    stack: list[Frame] = [(EOF, root), (START, None)]
     while stack:
         sym, parent = stack.pop()
         tok = toks[pos]
@@ -200,26 +265,17 @@ def parse_tree(text: str) -> Node:
             if tok.kind != EOF:
                 raise GrammarError(f"trailing input at {tok.pos}: {tok.value!r}")
             break
-        if not _is_nt(sym):
-            if tok.kind != sym:
-                raise GrammarError(f"expected {sym!r} at {tok.pos}, got {tok.value or 'end'!r}")
-            parent.children.append(tok)
+        if _is_nt(sym):
+            _expand(sym, tok, parent, root, stack)
+        else:
+            _shift(sym, tok, parent)
             pos += 1
-            continue
-        prod = TABLE.get((sym, tok.kind))
-        if prod is None:
-            raise GrammarError(f"unexpected {tok.value or 'end'!r} at {tok.pos} while reading {sym}")
-        node = root if parent is None else Node(sym)
-        if parent is not None:
-            parent.children.append(node)
-        for s in reversed(prod):
-            stack.append((s, node))
     return root
 
 
 # ---------------------------------------------------------------------- AST
 
-CLAUSE_ORDER = ("for", "serial", "version", "key", "digest", "secret", "because")
+CLAUSE_ORDER = (FOR, SERIAL, VERSION, KEY, DIGEST, SECRET, BECAUSE)
 
 
 @dataclass(frozen=True)
@@ -240,7 +296,7 @@ class Msg:
 
     @property
     def target(self) -> str | None:
-        return self.get("for")
+        return self.get(FOR)
 
     def body(self) -> str:
         """Canonical sentence text without signature and final period."""
@@ -280,34 +336,45 @@ def _find(n: Node, sym: str) -> list[Node]:
     return out
 
 
-def parse(text: str) -> Msg:
-    tree = parse_tree(text)
-    head = [c for c in tree.children]
-    actor = head[0].value
-    verb = _leaves(head[1])[0].value
-    art_leaves = _leaves(head[2])
-    article = art_leaves[0].value if art_leaves else ""
-    noun = _leaves(head[3])[0].value
-    ref = head[4].value[1:]
+def _clause_pair(cl: Node) -> tuple[str, str]:
+    """One Clause subtree as a (key, value) pair."""
+    lv = _leaves(cl)
+    kw = lv[0].value
+    if kw == WITH:                 # "with key HEX" -> ("key", HEX)
+        return lv[1].value, lv[2].value
+    if kw == BECAUSE:              # the reason is free words
+        return BECAUSE, " ".join(t.value for t in lv[1:])
+    return kw, lv[1].value
+
+
+def _clauses(tree: Node) -> dict[str, str]:
     clauses: dict[str, str] = {}
     for cl in _find(tree, "Clause"):
-        lv = _leaves(cl)
-        kw = lv[0].value
-        if kw == "with":
-            key, val = lv[1].value, lv[2].value
-        elif kw == "because":
-            key, val = "because", " ".join(t.value for t in lv[1:])
-        else:
-            key, val = kw, lv[1].value
+        key, val = _clause_pair(cl)
         if key in clauses:
             raise GrammarError(f"clause {key!r} given twice")
         clauses[key] = val
-    sig_leaves = _leaves(head[6])
-    sig = sig_leaves[2].value if sig_leaves else ""
-    if actor in RESERVED:
+    return clauses
+
+
+def _first_leaf_value(n: Node) -> str:
+    """Value of the single terminal under an optional one-token nonterminal."""
+    leaves = _leaves(n)
+    return leaves[0].value if leaves else ""
+
+
+def parse(text: str) -> Msg:
+    tree = parse_tree(text)
+    # Message = IDENT Verb Article Noun REF Clauses Sig "."  -- always 8 children.
+    actor_tok, verb_n, article_n, noun_n, ref_tok, _, sig_n, _ = tree.children
+    clauses = _clauses(tree)
+    sig_leaves = _leaves(sig_n)
+    if actor_tok.value in RESERVED:
         raise GrammarError("actor name is a reserved word")
     ordered = tuple((k, clauses[k]) for k in CLAUSE_ORDER if k in clauses)
-    return Msg(actor, verb, article, noun, ref, ordered, sig)
+    return Msg(actor_tok.value, _first_leaf_value(verb_n), _first_leaf_value(article_n),
+               _first_leaf_value(noun_n), ref_tok.value[1:], ordered,
+               sig_leaves[2].value if sig_leaves else "")
 
 
 def make(actor: str, verb: str, noun: str, ref: str, article: str = "the", **clauses: str) -> Msg:
@@ -334,22 +401,22 @@ def _s(verb: str, noun: str, required: str, optional: str = "") -> None:
     SCHEMA[(verb, noun)] = (frozenset(required.split()), frozenset(optional.split()))
 
 
-_s("requests", "cert", "for key")
-_s("approves", "cert", "for")
-_s("rejects", "cert", "for", "because")
-_s("issues", "cert", "for serial digest")
-_s("publishes", "cert", "digest")
-_s("requests", "revocation", "for serial", "because")
-_s("approves", "revocation", "for serial")
-_s("issues", "revocation", "for serial digest")
-_s("requests", "share", "key")
-_s("sends", "share", "key secret")
-_s("unlocks", "token", "")
-_s("switches", "token", "", "because")
-_s("submits", "release", "version digest")
-_s("approves", "release", "digest")
-_s("rejects", "release", "digest", "because")
-_s("publishes", "release", "version digest")
+_s(REQUESTS, CERT, "for key")
+_s(APPROVES, CERT, "for")
+_s(REJECTS, CERT, "for", "because")
+_s(ISSUES, CERT, "for serial digest")
+_s(PUBLISHES, CERT, "digest")
+_s(REQUESTS, REVOCATION, "for serial", "because")
+_s(APPROVES, REVOCATION, "for serial")
+_s(ISSUES, REVOCATION, "for serial digest")
+_s(REQUESTS, SHARE, "key")
+_s(SENDS, SHARE, "key secret")
+_s(UNLOCKS, TOKEN, "")
+_s(SWITCHES, TOKEN, "", "because")
+_s(SUBMITS, RELEASE, "version digest")
+_s(APPROVES, RELEASE, "digest")
+_s(REJECTS, RELEASE, "digest", "because")
+_s(PUBLISHES, RELEASE, "version digest")
 
 
 def check_schema(m: Msg) -> str | None:

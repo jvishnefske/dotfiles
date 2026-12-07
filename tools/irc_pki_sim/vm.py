@@ -63,8 +63,15 @@ if [ $bad -eq 0 ]; then echo "VM_CHAIN_OK $n $prev"; else echo "VM_CHAIN_FAIL $b
 """
 
 
+BOOT_DIR, MODULES_DIR = "/boot", "/lib/modules"
+DEFAULT_KERNEL = f"{BOOT_DIR}/vmlinuz"
+
+# Markers the guest's init script prints; the host parses only these.
+VM_MANIFEST_OK, VM_CHAIN_OK, VM_DONE = "VM_MANIFEST_OK", "VM_CHAIN_OK", "VM_DONE"
+
+
 class VmUnavailable(RuntimeError):
-    pass
+    """The host lacks something the QEMU re-verification needs."""
 
 
 def _cpio_newc(entries: list[tuple[str, int, bytes]]) -> bytes:
@@ -82,36 +89,49 @@ def _cpio_newc(entries: list[tuple[str, int, bytes]]) -> bytes:
 
 
 def _kernel_release(kernel: str) -> str | None:
-    m = re.search(r"vmlinuz-(.+)$", os.path.realpath(kernel))
+    m = re.search(r"vmlinuz-(.+)", os.path.realpath(kernel))
     if m and safepath.RELEASE_RE.match(m.group(1)):
         return m.group(1)
     return None
 
 
+def _unzstd(raw: bytes) -> bytes:
+    try:
+        import zstandard
+    except ImportError:
+        raise VmUnavailable("isofs.ko is zstd-compressed: pip install zstandard") from None
+    return zstandard.ZstdDecompressor().stream_reader(io.BytesIO(raw)).read()
+
+
+#: How to unpack a kernel module by the compression suffix distros use.
+_MODULE_READERS = {".ko": bytes, ".xz": lzma.decompress, ".gz": gzip.decompress,
+                   ".zst": _unzstd}
+
+
+def _isofs_builtin(release: str | None) -> bool:
+    """True when this kernel has iso9660 compiled in, so no module is needed."""
+    if not release:
+        return False
+    cfg = safepath.inside(BOOT_DIR, f"config-{release}")
+    if not os.path.exists(cfg):
+        return False
+    with open(cfg) as f:
+        return "CONFIG_ISO9660_FS=y" in f.read()
+
+
 def _isofs_module(release: str | None) -> bytes | None:
     """iso9660 is a module on most distro kernels; returns it decompressed,
     or None if the kernel has it built in."""
-    if release:
-        cfg = safepath.inside("/boot", f"config-{release}")
-        if os.path.exists(cfg) and "CONFIG_ISO9660_FS=y" in open(cfg).read():
-            return None
-    pattern = f"/lib/modules/{release or '*'}/kernel/fs/isofs/isofs.ko*"
+    if _isofs_builtin(release):
+        return None
+    pattern = f"{MODULES_DIR}/{release or '*'}/kernel/fs/isofs/isofs.ko*"
     for found in sorted(glob.glob(pattern)):
-        path = safepath.inside("/lib/modules", os.path.relpath(found, "/lib/modules"))
+        path = safepath.inside(MODULES_DIR, os.path.relpath(found, MODULES_DIR))
+        read = _MODULE_READERS.get(os.path.splitext(path)[1])
+        if read is None:
+            continue
         with open(path, "rb") as f:
-            raw = f.read()
-        if path.endswith(".ko"):
-            return raw
-        if path.endswith(".xz"):
-            return lzma.decompress(raw)
-        if path.endswith(".gz"):
-            return gzip.decompress(raw)
-        if path.endswith(".zst"):
-            try:
-                import zstandard
-            except ImportError:
-                raise VmUnavailable("isofs.ko is zstd-compressed: pip install zstandard") from None
-            return zstandard.ZstdDecompressor().stream_reader(io.BytesIO(raw)).read()
+            return read(f.read())
     raise VmUnavailable(f"no isofs module found ({pattern})")
 
 
@@ -167,8 +187,8 @@ def build_iso(run_dir: str, iso_path: str, report: dict) -> list[str]:
             files.append(os.path.relpath(os.path.join(root, n), stage))
     with open(safepath.inside(stage, "MANIFEST.sha256"), "w") as f:
         for rel in sorted(files):
-            with open(safepath.inside(stage, rel), "rb") as g:
-                f.write(f"{hashlib.sha256(g.read()).hexdigest()}  {rel}\n")
+            with open(safepath.inside(stage, rel), "rb") as src:
+                f.write(f"{hashlib.sha256(src.read()).hexdigest()}  {rel}\n")
     _absolute(iso_path, stage)
     subprocess.run([xorriso, "-as", "mkisofs", "-quiet", "-r", "-V", "IRCPKI_CEREMONY",
                     "-o", iso_path, stage], check=True, capture_output=True)
@@ -202,7 +222,26 @@ def _qemu_opt(p: str) -> str:
     return p.replace(",", ",,")
 
 
-def verify_in_vm(run_dir: str, report: dict, kernel: str = "/boot/vmlinuz") -> dict:
+def _parse_console(out: str, n_files: int, log_head: str | None) -> dict:
+    """What the guest reported, judged against what the host expected."""
+    m_ok = re.search(rf"{VM_MANIFEST_OK} (\d+)", out)
+    c_ok = re.search(rf"{VM_CHAIN_OK} (\d+) ([0-9a-f]{{64}})", out)
+    return {
+        "manifest_ok": bool(m_ok) and int(m_ok.group(1)) == n_files,
+        "files": n_files,
+        "chain_ok": bool(c_ok) and c_ok.group(2) == log_head,
+        "guest_chain_head": c_ok.group(2) if c_ok else None,
+        "guest_lines": int(c_ok.group(1)) if c_ok else None,
+        "finished": VM_DONE in out,
+    }
+
+
+def _sha256_file(path: str) -> str:
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def verify_in_vm(run_dir: str, report: dict, kernel: str = DEFAULT_KERNEL) -> dict:
     run_dir = safepath.run_dir(run_dir)
     try:
         kernel = safepath.kernel(kernel)
@@ -219,17 +258,7 @@ def verify_in_vm(run_dir: str, report: dict, kernel: str = "/boot/vmlinuz") -> d
     out = run_vm(iso, initrd, kernel)
     with open(safepath.inside(vm_dir, "console.log"), "w") as f:
         f.write(out)
-    m_ok = re.search(r"VM_MANIFEST_OK (\d+)", out)
-    c_ok = re.search(r"VM_CHAIN_OK (\d+) ([0-9a-f]{64})", out)
-    result = {
-        "iso": os.path.relpath(iso, run_dir),
-        "iso_sha256": hashlib.sha256(open(iso, "rb").read()).hexdigest(),
-        "manifest_ok": bool(m_ok) and int(m_ok.group(1)) == len(files),
-        "files": len(files),
-        "chain_ok": bool(c_ok) and c_ok.group(2) == report.get("log_head"),
-        "guest_chain_head": c_ok.group(2) if c_ok else None,
-        "guest_lines": int(c_ok.group(1)) if c_ok else None,
-        "finished": "VM_DONE" in out,
-    }
+    result = {"iso": os.path.relpath(iso, run_dir), "iso_sha256": _sha256_file(iso),
+              **_parse_console(out, len(files), report.get("log_head"))}
     result["ok"] = result["manifest_ok"] and result["chain_ok"] and result["finished"]
     return result
