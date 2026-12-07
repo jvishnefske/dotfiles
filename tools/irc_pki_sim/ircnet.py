@@ -11,16 +11,47 @@ from __future__ import annotations
 import asyncio
 import re
 
-from ledger import LogWriter
+from ledger import CMD_JOIN, CMD_PART, CMD_PRIVMSG, CMD_QUIT, LogWriter
 
 NICK_RE = re.compile(r"^[a-z][a-z0-9_-]{0,15}$")
 CHAN_RE = re.compile(r"^#[a-z0-9_-]{1,32}$")
 MAX_LINE = 512
 SERVER = "pki.local"
+CRLF = "\r\n"
+LOOPBACK = "127.0.0.1"
+
+# Client-to-server commands that are not themselves logged.
+CMD_NICK, CMD_USER, CMD_PING = "NICK", "USER", "PING"
+
+# The numerics this server speaks, by their RFC 1459 names.
+RPL_WELCOME, RPL_NAMREPLY, RPL_ENDOFNAMES = "001", "353", "366"
+ERR_NOSUCHCHANNEL, ERR_CANNOTSENDTOCHAN = "403", "404"
+ERR_INPUTTOOLONG, ERR_UNKNOWNCOMMAND, ERR_NOTREGISTERED = "417", "421", "451"
+ERR_ERRONEUSNICKNAME, ERR_NICKNAMEINUSE = "432", "433"
+
+
+def _prefix(nick: str) -> str:
+    """The ``:nick!user@host`` prefix the server stamps on relayed messages."""
+    return f":{nick}!{nick}@{SERVER}"
+
+
+class _Session:
+    """One connected client: its writer, its nick and whether it registered."""
+
+    def __init__(self, writer: asyncio.StreamWriter):
+        self.writer = writer
+        self.nick: str | None = None
+        self.registered = False
+
+    def raw(self, line: str) -> None:
+        self.writer.write((line + CRLF).encode())
+
+    def reply(self, code: str, text: str) -> None:
+        self.raw(f":{SERVER} {code} {self.nick or '*'} {text}")
 
 
 class IrcServer:
-    def __init__(self, log_path: str, host: str = "127.0.0.1", port: int = 0):
+    def __init__(self, log_path: str, host: str = LOOPBACK, port: int = 0):
         self.log = LogWriter(log_path)
         self.host, self.port = host, port
         self.clients: dict[str, asyncio.StreamWriter] = {}
@@ -28,13 +59,15 @@ class IrcServer:
         self.server: asyncio.base_events.Server | None = None
 
     async def start(self) -> int:
-        self.server = await asyncio.start_server(self._handle, self.host, self.port, limit=MAX_LINE * 2)
+        self.server = await asyncio.start_server(self._handle, self.host, self.port,
+                                                 limit=MAX_LINE * 2)
         self.port = self.server.sockets[0].getsockname()[1]
         return self.port
 
     async def stop(self) -> None:
         if self.server:
             self.server.close()
+            # Snapshot: closing a writer lets its handler run and mutate clients.
             for w in list(self.clients.values()):
                 w.close()
             await self.server.wait_closed()
@@ -44,104 +77,129 @@ class IrcServer:
         w = self.clients.get(nick)
         if w is not None and not w.is_closing():
             try:
-                w.write((line + "\r\n").encode())
-            except (ConnectionError, OSError):
+                w.write((line + CRLF).encode())
+            except OSError:
                 pass
 
     def _broadcast(self, chan: str, line: str) -> None:
         for member in sorted(self.channels.get(chan, ())):
             self._send(member, line)
 
-    async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        nick: str | None = None
-        registered = False
+    # ------------------------------------------------------------- commands
+    def _cmd_nick(self, s: _Session, rest: str) -> None:
+        want = rest.strip().lstrip(":")
+        if not NICK_RE.match(want):
+            s.reply(ERR_ERRONEUSNICKNAME, f"{want} :Erroneous nickname")
+        elif want in self.clients:
+            s.reply(ERR_NICKNAMEINUSE, f"{want} :Nickname is already in use")
+        elif s.nick is None:
+            s.nick = want
+            self.clients[want] = s.writer
 
-        def reply(code: str, text: str) -> None:
-            writer.write(f":{SERVER} {code} {nick or '*'} {text}\r\n".encode())
+    def _cmd_join(self, s: _Session, rest: str) -> None:
+        chan = rest.strip()
+        if not CHAN_RE.match(chan):
+            s.reply(ERR_NOSUCHCHANNEL, f"{chan} :No such channel")
+            return
+        members = self.channels.setdefault(chan, set())
+        if s.nick not in members:
+            members.add(s.nick)
+            self.log.append(CMD_JOIN, s.nick, chan, "")
+            self._broadcast(chan, f"{_prefix(s.nick)} {CMD_JOIN} {chan}")
+        s.reply(RPL_NAMREPLY, f"= {chan} :{' '.join(sorted(members))}")
+        s.reply(RPL_ENDOFNAMES, f"{chan} :End of /NAMES list.")
 
+    def _cmd_part(self, s: _Session, rest: str) -> None:
+        chan = rest.split(" ")[0]
+        if s.nick in self.channels.get(chan, ()):
+            self.log.append(CMD_PART, s.nick, chan, "")
+            self._broadcast(chan, f"{_prefix(s.nick)} {CMD_PART} {chan}")
+            self.channels[chan].discard(s.nick)
+
+    def _cmd_privmsg(self, s: _Session, rest: str) -> None:
+        target, _, text = rest.partition(" :")
+        if target not in self.channels or s.nick not in self.channels[target]:
+            s.reply(ERR_CANNOTSENDTOCHAN, f"{target} :Cannot send to channel")
+            return
+        if any(ord(c) < 0x20 for c in text):
+            s.reply(ERR_INPUTTOOLONG, ":Control characters are not allowed")
+            return
+        # Logged before it is relayed, so the log order *is* the observed order.
+        self.log.append(CMD_PRIVMSG, s.nick, target, text)
+        self._broadcast(target, f"{_prefix(s.nick)} {CMD_PRIVMSG} {target} :{text}")
+
+    def _dispatch(self, s: _Session, line: str) -> bool:
+        """Run one command; False means the client asked to quit."""
+        cmd, _, rest = line.partition(" ")
+        cmd = cmd.upper()
+        if cmd == CMD_NICK:
+            self._cmd_nick(s, rest)
+        elif cmd == CMD_USER and s.nick and not s.registered:
+            s.registered = True
+            s.reply(RPL_WELCOME, f":Welcome to the ceremony network {s.nick}")
+        elif cmd == CMD_PING:
+            s.raw(f":{SERVER} PONG {SERVER} {rest}")
+        elif not s.registered:
+            s.reply(ERR_NOTREGISTERED, ":You have not registered")
+        elif cmd == CMD_JOIN:
+            self._cmd_join(s, rest)
+        elif cmd == CMD_PART:
+            self._cmd_part(s, rest)
+        elif cmd == CMD_PRIVMSG:
+            self._cmd_privmsg(s, rest)
+        elif cmd == CMD_QUIT:
+            return False
+        else:
+            s.reply(ERR_UNKNOWNCOMMAND, f"{cmd} :Unknown command")
+        return True
+
+    # ------------------------------------------------------------ connection
+    async def _lines(self, reader: asyncio.StreamReader, s: _Session):
+        """Yield each usable line; stop on EOF, an overlong read or an error."""
+        while True:
+            try:
+                raw = await reader.readuntil(b"\n")
+            except asyncio.LimitOverrunError:
+                s.reply(ERR_INPUTTOOLONG, ":Input line was too long")
+                return
+            except (asyncio.IncompleteReadError, OSError):
+                return
+            if len(raw) > MAX_LINE:
+                s.reply(ERR_INPUTTOOLONG, ":Input line was too long")
+                continue
+            try:
+                line = raw.decode("utf-8").rstrip(CRLF)
+            except UnicodeDecodeError:
+                continue
+            if line:
+                yield line
+
+    async def _handle(self, reader: asyncio.StreamReader,
+                      writer: asyncio.StreamWriter) -> None:
+        s = _Session(writer)
         try:
-            while True:
-                try:
-                    raw = await reader.readuntil(b"\n")
-                except asyncio.LimitOverrunError:
-                    reply("417", ":Input line was too long")
+            async for line in self._lines(reader, s):
+                if not self._dispatch(s, line):
                     break
-                except (asyncio.IncompleteReadError, ConnectionError, OSError):
-                    break
-                if len(raw) > MAX_LINE:
-                    reply("417", ":Input line was too long")
-                    continue
-                try:
-                    line = raw.decode("utf-8").rstrip("\r\n")
-                except UnicodeDecodeError:
-                    continue
-                if not line:
-                    continue
-                cmd, _, rest = line.partition(" ")
-                cmd = cmd.upper()
-                if cmd == "NICK":
-                    want = rest.strip().lstrip(":")
-                    if not NICK_RE.match(want):
-                        reply("432", f"{want} :Erroneous nickname")
-                    elif want in self.clients:
-                        reply("433", f"{want} :Nickname is already in use")
-                    elif nick is None:
-                        nick = want
-                        self.clients[nick] = writer
-                elif cmd == "USER" and nick and not registered:
-                    registered = True
-                    reply("001", f":Welcome to the ceremony network {nick}")
-                elif cmd == "PING":
-                    writer.write(f":{SERVER} PONG {SERVER} {rest}\r\n".encode())
-                elif not registered:
-                    reply("451", ":You have not registered")
-                elif cmd == "JOIN":
-                    chan = rest.strip()
-                    if not CHAN_RE.match(chan):
-                        reply("403", f"{chan} :No such channel")
-                        continue
-                    members = self.channels.setdefault(chan, set())
-                    if nick not in members:
-                        members.add(nick)
-                        self.log.append("JOIN", nick, chan, "")
-                        self._broadcast(chan, f":{nick}!{nick}@{SERVER} JOIN {chan}")
-                    reply("353", f"= {chan} :{' '.join(sorted(members))}")
-                    reply("366", f"{chan} :End of /NAMES list.")
-                elif cmd == "PART":
-                    chan = rest.split(" ")[0]
-                    if nick in self.channels.get(chan, ()):
-                        self.log.append("PART", nick, chan, "")
-                        self._broadcast(chan, f":{nick}!{nick}@{SERVER} PART {chan}")
-                        self.channels[chan].discard(nick)
-                elif cmd == "PRIVMSG":
-                    target, _, text = rest.partition(" :")
-                    if target not in self.channels or nick not in self.channels[target]:
-                        reply("404", f"{target} :Cannot send to channel")
-                        continue
-                    if any(ord(c) < 0x20 for c in text):
-                        reply("417", ":Control characters are not allowed")
-                        continue
-                    self.log.append("PRIVMSG", nick, target, text)
-                    self._broadcast(target, f":{nick}!{nick}@{SERVER} PRIVMSG {target} :{text}")
-                elif cmd == "QUIT":
-                    break
-                else:
-                    reply("421", f"{cmd} :Unknown command")
                 await writer.drain()
-        except (ConnectionError, OSError):
+        except OSError:
             pass
         finally:
-            if nick and self.clients.get(nick) is writer:
-                for chan, members in self.channels.items():
-                    if nick in members:
-                        members.discard(nick)
-                        self.log.append("QUIT", nick, chan, "")
-                        self._broadcast(chan, f":{nick}!{nick}@{SERVER} QUIT :bye")
-                del self.clients[nick]
-            try:
-                writer.close()
-            except (ConnectionError, OSError):
-                pass
+            self._disconnect(s)
+
+    def _disconnect(self, s: _Session) -> None:
+        """Part the nick from every channel it joined and drop the connection."""
+        if s.nick and self.clients.get(s.nick) is s.writer:
+            for chan, members in self.channels.items():
+                if s.nick in members:
+                    members.discard(s.nick)
+                    self.log.append(CMD_QUIT, s.nick, chan, "")
+                    self._broadcast(chan, f"{_prefix(s.nick)} {CMD_QUIT} :bye")
+            del self.clients[s.nick]
+        try:
+            s.writer.close()
+        except OSError:
+            pass
 
 
 class IrcClient:
@@ -154,14 +212,14 @@ class IrcClient:
 
     async def connect(self, host: str, port: int) -> None:
         self.reader, self.writer = await asyncio.open_connection(host, port, limit=MAX_LINE * 2)
-        self._raw(f"NICK {self.nick}")
-        self._raw(f"USER {self.nick} 0 * :{self.nick}")
-        await self._wait_for(" 001 ")
-        self._raw(f"JOIN {self.channel}")
-        await self._wait_for(" 366 ")
+        self._raw(f"{CMD_NICK} {self.nick}")
+        self._raw(f"{CMD_USER} {self.nick} 0 * :{self.nick}")
+        await self._wait_for(f" {RPL_WELCOME} ")
+        self._raw(f"{CMD_JOIN} {self.channel}")
+        await self._wait_for(f" {RPL_ENDOFNAMES} ")
 
     def _raw(self, line: str) -> None:
-        data = (line + "\r\n").encode()
+        data = (line + CRLF).encode()
         if len(data) > MAX_LINE:
             raise ValueError(f"IRC line too long ({len(data)} bytes)")
         self.writer.write(data)
@@ -173,11 +231,11 @@ class IrcClient:
                 raise ConnectionError("server closed the connection")
             if marker in line:
                 return
-            if " 433 " in line or " 432 " in line:
+            if f" {ERR_NICKNAMEINUSE} " in line or f" {ERR_ERRONEUSNICKNAME} " in line:
                 raise ConnectionError(line.strip())
 
     async def say(self, text: str) -> None:
-        self._raw(f"PRIVMSG {self.channel} :{text}")
+        self._raw(f"{CMD_PRIVMSG} {self.channel} :{text}")
         await self.writer.drain()
 
     async def messages(self):
@@ -185,15 +243,15 @@ class IrcClient:
             line = await self.reader.readline()
             if not line:
                 return
-            line = line.decode("utf-8", "replace").rstrip("\r\n")
-            if line.startswith("PING"):
-                self._raw("PONG" + line[4:])
+            line = line.decode("utf-8", "replace").rstrip(CRLF)
+            if line.startswith(CMD_PING):
+                self._raw("PONG" + line[len(CMD_PING):])
                 continue
             if not line.startswith(":"):
                 continue
             prefix, _, rest = line[1:].partition(" ")
             cmd, _, args = rest.partition(" ")
-            if cmd == "PRIVMSG":
+            if cmd == CMD_PRIVMSG:
                 target, _, text = args.partition(" :")
                 if target == self.channel:
                     yield prefix.split("!")[0], text
@@ -201,7 +259,7 @@ class IrcClient:
     async def close(self) -> None:
         if self.writer:
             try:
-                self._raw("QUIT :done")
+                self._raw(f"{CMD_QUIT} :done")
                 await self.writer.drain()
             except (ConnectionError, RuntimeError):
                 pass
