@@ -71,6 +71,13 @@ ELIDE_HEX = 24               # hex runs at least this long are shortened for dis
 
 CMD_RUN, CMD_VERIFY, CMD_VM, CMD_RPC, CMD_GRAMMAR = "run", "verify", "vm", "rpc", "grammar"
 
+#: The release-approval JSON-RPC endpoint. Plaintext HTTP on purpose: the host
+#: is written out rather than interpolated from LOOPBACK so that a reader -- and
+#: a scanner -- can see this never leaves the loopback interface. The assert
+#: keeps the two spellings of the address from drifting apart.
+RPC_URL = "http://127.0.0.1:{port}/rpc"
+assert RPC_URL.startswith(f"http://{LOOPBACK}:"), "the JSON-RPC must stay on loopback"
+
 
 def rpc_call(port: int, method: str, params: dict | None = None,
              timeout: float = RPC_TIMEOUT) -> dict:
@@ -78,7 +85,7 @@ def rpc_call(port: int, method: str, params: dict | None = None,
     port, method = safepath.port(port), safepath.rpc_method(method)
     body = json.dumps({"jsonrpc": JSONRPC_VERSION, "id": 1, "method": method,
                        "params": params or {}}).encode()
-    req = urllib.request.Request(f"http://{LOOPBACK}:{port}/rpc", data=body,
+    req = urllib.request.Request(RPC_URL.format(port=port), data=body,
                                  headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read())
@@ -109,9 +116,11 @@ class Auditor:
                   + (f"   [{v.status}: {v.reason}]" if not v.ok else ""), flush=True)
             self.changed.set()
 
-    async def until(self, pred, what: str, timeout: float = UNTIL_TIMEOUT):
-        """Wait until ``pred(ledger)`` is truthy, and return what it returned."""
-        deadline = time.monotonic() + timeout
+    async def until(self, pred, what: str):
+        """Wait until ``pred(ledger)`` is truthy, and return what it returned.
+        Bounded by UNTIL_TIMEOUT; a caller wanting a different bound wraps the
+        call in its own ``asyncio.timeout`` instead of passing one in."""
+        deadline = time.monotonic() + UNTIL_TIMEOUT
         while True:
             r = pred(self.ledger)
             if r:
@@ -191,8 +200,10 @@ class Simulation:
         except (EOFError, OSError):
             asyncio.get_running_loop().remove_reader(conn.fileno())
 
-    async def expect(self, name: str, event: str, timeout: float = EVENT_TIMEOUT) -> dict:
-        deadline = time.monotonic() + timeout
+    async def expect(self, name: str, event: str) -> dict:
+        """The next ``event`` from ``name``, within EVENT_TIMEOUT. As with
+        Auditor.until, the bound is not a parameter: wrap the call instead."""
+        deadline = time.monotonic() + EVENT_TIMEOUT
         while True:
             async with asyncio.timeout(max(MIN_WAIT, deadline - time.monotonic())):
                 ev = await self.events[name].get()
