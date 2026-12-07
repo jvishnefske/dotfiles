@@ -28,6 +28,10 @@ alias dotfiles="git --git-dir=$HOME/.dotfiles --work-tree=$HOME"
 # Go tool binaries for vim/ALE (gopls, goimports, shfmt); cargo bin added above
 export PATH="$HOME/go/bin:$PATH"
 
+# Dev tools (LSPs, linters, formatters) from the .bin/devtools flake,
+# synced into this profile by `just ansible`.
+export PATH="$HOME/.local/state/nix/profiles/dotfiles-tools/bin:$PATH"
+
 [ -f "$HOME/.local/bin/env" ] && . "$HOME/.local/bin/env"
 
 # airprompt (https://github.com/jvishnefske/airprompt, installed by

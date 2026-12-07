@@ -142,19 +142,13 @@ run_ansible() {
     fi
 
     echo "Running ansible playbook..."
-    # This playbook contains non-root tasks only
-    # For system-level packages requiring root (e.g., GitHub CLI), run install-system.yml separately with:
-    # uvx --from ansible ansible-playbook install-system.yml --ask-become-pass -e "install_github_cli=true"
-    # Use the full 'ansible' package (not ansible-core) so the playbook's
-    # community.general modules (npm, cargo, homebrew) are available.
-    # This installer already ensures uv is present, so use it as the Python
-    # package manager (PDM's installer needs python3-venv, which isn't always
-    # available). Override with PKG_MANAGER=pdm if you prefer PDM.
+    # Non-root tasks only; tools come from the devtools flake (builtin modules
+    # suffice, so ansible-core is enough).
     # On NixOS keep uv off its downloaded CPython builds, which cannot run there.
     if is_nixos; then
         export UV_PYTHON_PREFERENCE=only-system
     fi
-    uvx --from ansible ansible-playbook "$playbook" -e "pkg_manager=${PKG_MANAGER:-uv}"
+    uvx --from ansible-core ansible-playbook "$playbook"
 }
 
 # ---------- airprompt ----------

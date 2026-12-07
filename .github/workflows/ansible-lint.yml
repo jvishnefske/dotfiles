@@ -24,9 +24,6 @@ jobs:
       - name: Install ansible-lint
         run: |
           python -m pip install --only-binary :all: --require-hashes -r .github/requirements/ansible-lint.txt
-          # install.yml uses community.general modules (npm/cargo/homebrew);
-          # the collection must be present for the syntax-check rule to resolve them.
-          ansible-galaxy collection install community.general
 
       # --strict turns ansible-lint's warnings into failures, and scanning the
       # repo instead of a fixed file list means a new playbook is linted the

@@ -130,8 +130,12 @@ ansible: install-uv
         exit 0
     fi
     echo "Running ansible playbook..."
-    # Non-root tasks only. For root-level packages (e.g. GitHub CLI) run separately:
-    #   uvx --from ansible-core ansible-playbook install-system.yml --ask-become-pass -e "install_github_cli=true"
+    # Non-root tasks only; tools come from the devtools flake (builtin modules
+    # suffice, so ansible-core is enough).
+    # On NixOS keep uv off its downloaded CPython builds, which cannot run there.
+    if [ -e /etc/NIXOS ] || grep -qi '^ID=nixos' /etc/os-release 2>/dev/null; then
+        export UV_PYTHON_PREFERENCE=only-system
+    fi
     uvx --from ansible-core ansible-playbook "$playbook"
 
 # Build and install airprompt, and link its Vim plugin.

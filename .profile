@@ -15,6 +15,8 @@ pathadd() {
 # etc. there); only fall back to FHS dirs when nothing is set.
 [ -n "$PATH" ] || PATH=/usr/local/bin:/usr/bin:/bin
 
+# Dev tools from the .bin/devtools flake, synced by `just ansible`.
+pathpre $HOME/.local/state/nix/profiles/dotfiles-tools/bin
 pathpre $HOME/.local/bin
 pathpre $HOME/go-current/bin
 pathpre $HOME/jdk-current/bin
