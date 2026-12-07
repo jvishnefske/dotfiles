@@ -1,7 +1,8 @@
 " ~/.vim/core.vim
 " Editor settings shared between flavors. No plugins, no completion config.
 
-set nocompatible
+" 'nocompatible' is already implied by having a vimrc at all (and by `vim -u`),
+" and setting it again resets other options as a side effect, so it is omitted.
 set background=dark
 set showcmd
 set showmatch
@@ -33,7 +34,10 @@ set pumheight=15
 let mapleader = "\\"
 
 " Jump to last cursor position when reopening a file
-au BufReadPost * if line("'\"") > 1 && line("'\"") <= line("$") | exe "normal! g'\"" | endif
+augroup core_last_position
+  autocmd!
+  autocmd BufReadPost * if line("'\"") > 1 && line("'\"") <= line("$") | exe "normal! g'\"" | endif
+augroup END
 
 " Open NERDTree on startup when launched with no file arguments
 function! s:StartUp() abort
@@ -41,4 +45,7 @@ function! s:StartUp() abort
     NERDTree
   endif
 endfunction
-autocmd VimEnter * call s:StartUp()
+augroup core_startup
+  autocmd!
+  autocmd VimEnter * call s:StartUp()
+augroup END

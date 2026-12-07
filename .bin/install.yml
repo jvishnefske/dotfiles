@@ -8,8 +8,39 @@
     dotfiles_dir: "{{ ansible_facts['env']['HOME'] }}"
     home_dir: "{{ ansible_facts['env']['HOME'] }}"
     python_pkg_manager: "{{ pkg_manager | default('pdm') }}"
+    # NixOS has no /bin/bash; use whichever bash is on PATH.
+    bash_exe: "{{ lookup('ansible.builtin.pipe', 'command -v bash') }}"
+    # NixOS cannot run generic dynamically linked binaries (curl installers,
+    # rustup's own toolchains, PyPI binary wheels like ruff), so on NixOS the
+    # tools those would provide come from nixpkgs into the user's nix profile.
+    is_nixos: "{{ ansible_facts['distribution'] == 'NixOS' }}"
+    nixos_packages:
+      - { bin: rustup, attr: rustup }
+      - { bin: uv, attr: uv }
+      - { bin: ruff, attr: ruff }
+      - { bin: pyright, attr: pyright }
+      - { bin: stylua, attr: stylua }
+      - { bin: shellcheck, attr: shellcheck }
+      - { bin: shfmt, attr: shfmt }
+      - { bin: just, attr: just }
 
   tasks:
+    - name: Install user tools from nixpkgs (NixOS)
+      ansible.builtin.shell:
+        cmd: |
+          missing=()
+          {% for p in nixos_packages %}
+          command -v {{ p.bin }} >/dev/null 2>&1 || missing+=("nixpkgs#{{ p.attr }}")
+          {% endfor %}
+          [ -z "${missing[*]}" ] && exit 0
+          echo "CHANGED ${missing[*]}"
+          nix profile add "${missing[@]}" 2>/dev/null || nix profile install "${missing[@]}"
+        executable: "{{ bash_exe }}"
+      register: nixos_pkgs
+      changed_when: "'CHANGED' in nixos_pkgs.stdout"
+      when: is_nixos | bool
+      tags: always
+
     - name: Check if rustup is installed
       ansible.builtin.command: which rustup
       register: rustup_check
@@ -23,9 +54,9 @@
           set -o pipefail
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
           source {{ home_dir }}/.cargo/env
-        executable: /bin/bash
+        executable: "{{ bash_exe }}"
       changed_when: true
-      when: rustup_check.rc != 0
+      when: rustup_check.rc != 0 and not (is_nixos | bool)
       tags: rust
 
     - name: Update rustup
@@ -54,9 +85,9 @@
           else
             curl -sSL https://pdm-project.org/install-pdm.py | python3 -
           fi
-        executable: /bin/bash
+        executable: "{{ bash_exe }}"
       changed_when: true
-      when: python_pkg_manager == "pdm" and pdm_check.rc != 0 and ansible_facts['system'] in ["Linux", "Darwin"]
+      when: python_pkg_manager == "pdm" and pdm_check.rc != 0 and ansible_facts['system'] in ["Linux", "Darwin"] and not (is_nixos | bool)
       tags: python
 
     - name: Update pdm
@@ -78,10 +109,10 @@
       ansible.builtin.shell:
         cmd: |
           set -o pipefail
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-        executable: /bin/bash
+          curl --proto '=https' --tlsv1.2 -LsSf https://astral.sh/uv/install.sh | sh
+        executable: "{{ bash_exe }}"
       changed_when: true
-      when: python_pkg_manager == "uv" and uv_check.rc != 0
+      when: python_pkg_manager == "uv" and uv_check.rc != 0 and not (is_nixos | bool)
       tags: python
 
     - name: Update uv
@@ -107,7 +138,7 @@
         sudo apt update
         sudo apt install gh -y
       args:
-        executable: /bin/bash
+        executable: "{{ bash_exe }}"
       changed_when: true
       when: gh_check.rc != 0 and ansible_facts['os_family'] == "Debian"
       tags: github
@@ -158,7 +189,7 @@
         sudo dnf config-manager --add-repo https://cli.github.com/packages/rpm/gh-cli.repo
         sudo dnf install gh -y
       args:
-        executable: /bin/bash
+        executable: "{{ bash_exe }}"
       changed_when: true
       when: gh_check.rc != 0 and ansible_facts['os_family'] == "RedHat"
       tags: github
@@ -177,7 +208,7 @@
         cmd: |
           set -o pipefail
           go version | awk '{print $3}' | sed 's/^go//'
-        executable: /bin/bash
+        executable: "{{ bash_exe }}"
       register: go_version_check
       when: go_check.rc == 0
       changed_when: false
@@ -223,6 +254,7 @@
       register: py_tool_install
       changed_when: "'Installed' in py_tool_install.stdout"
       failed_when: false
+      when: not (is_nixos | bool)  # PyPI's ruff/pyright do not run there; nixpkgs provides them
       tags: python-tools
 
     # @latest modules now declare go >= 1.21 in go.mod. Toolchains older than
@@ -253,17 +285,6 @@
         - go_check.rc == 0
         - not (go_tools_supported | default(false) | bool)
       tags: go-tools
-
-    - name: Initialize git submodules  # noqa: command-instead-of-module
-      ansible.builtin.shell:
-        cmd: >-
-          git --git-dir="{{ dotfiles_dir }}/.dotfiles"
-          --work-tree="{{ dotfiles_dir }}" submodule init &&
-          git --git-dir="{{ dotfiles_dir }}/.dotfiles"
-          --work-tree="{{ dotfiles_dir }}" submodule update
-      register: submodule_result
-      changed_when: "'Cloning into' in submodule_result.stderr or 'Submodule path' in submodule_result.stdout"
-      tags: git
 
     - name: Create necessary directories
       ansible.builtin.file:
@@ -310,7 +331,7 @@
         cmd: |
           set -o pipefail
           command -v vim && vim --version | head -1 | grep -q '^VIM'
-        executable: /bin/bash
+        executable: "{{ bash_exe }}"
       register: vim_check
       failed_when: false
       changed_when: false
@@ -335,7 +356,7 @@
     # every pass. Gating it on the mere existence of ~/.vim/plugged meant any
     # plugin added after the first run was never installed.
     - name: Install Vim plugins
-      ansible.builtin.command: vim -es -u "{{ home_dir }}/.vimrc" -i NONE -c "PlugInstall" -c "qa"
+      ansible.builtin.command: timeout 600 vim -es -u "{{ home_dir }}/.vimrc" -i NONE -c "PlugInstall" -c "qa"
       register: vim_plugin_install
       changed_when: "'Installing' in vim_plugin_install.stdout or 'Cloning' in vim_plugin_install.stdout"
       failed_when: false
@@ -361,7 +382,7 @@
     # installs into the same tree as the Vim task above and is likewise a no-op
     # once every declared plugin is present.
     - name: Install Neovim plugins
-      ansible.builtin.command: nvim --headless -c 'PlugInstall --sync' -c 'qa!'
+      ansible.builtin.command: timeout 600 nvim --headless -c 'PlugInstall --sync' -c 'qa!'
       register: nvim_plugin_install
       changed_when: "'Installing' in nvim_plugin_install.stderr or 'Cloning' in nvim_plugin_install.stderr"
       failed_when: false
@@ -425,6 +446,10 @@
       when: npm_check.rc == 0
       tags: ale, ale-npm
 
+    # pyright is deliberately absent from this list: it is installed above by
+    # "Install Python ALE tools" (uv tool), or from nixpkgs on NixOS. npm's
+    # global prefix is the same ~/.local, so installing it here too fails with
+    # EEXIST on ~/.local/bin/pyright.
     - name: Install ALE JS/TS fixers, linters and language servers (npm)
       community.general.npm:
         name: "{{ item }}"
@@ -435,7 +460,6 @@
         - eslint
         - typescript
         - typescript-language-server
-        - pyright
         - bash-language-server
         - yaml-language-server
         - vscode-langservers-extracted
@@ -448,7 +472,7 @@
     - name: Install ALE Python fixers and linters (uv tool)
       ansible.builtin.shell: |
         command -v uv >/dev/null 2>&1 || { echo "uv not found, skipping"; exit 0; }
-        for tool in black isort ruff flake8 yamllint vim-vint; do
+        for tool in black isort {{ '' if is_nixos | bool else 'ruff ' }}flake8 yamllint vim-vint; do
           uv tool install "$tool" 2>&1 || echo "warning: failed to install $tool"
         done
       register: uv_tools
@@ -484,6 +508,17 @@
       changed_when: "'CHANGED' in go_tools.stdout"
       tags: ale, ale-go
 
+    # A rustup with no default toolchain (fresh nixpkgs rustup, or an
+    # interrupted install) makes `rustup component add` fail outright.
+    - name: Ensure rustup has a default toolchain
+      ansible.builtin.shell: |
+        command -v rustup >/dev/null 2>&1 || exit 0
+        rustup default >/dev/null 2>&1 && exit 0
+        rustup default stable && echo CHANGED
+      register: rustup_default
+      changed_when: "'CHANGED' in rustup_default.stdout"
+      tags: ale, ale-rust, rust
+
     - name: Install ALE Rust components (rustfmt, rust-analyzer, clippy)
       ansible.builtin.shell: |
         command -v rustup >/dev/null 2>&1 || { echo "rustup not found, skipping"; exit 0; }
@@ -504,7 +539,7 @@
       community.general.cargo:
         name: stylua
         state: present
-      when: cargo_check.rc == 0
+      when: cargo_check.rc == 0 and not (is_nixos | bool)  # nixpkgs stylua on NixOS
       tags: ale, ale-stylua
 
     - name: Install shellcheck (ALE shell linter) on macOS
@@ -532,6 +567,21 @@
       become: true
       when: install_system_packages | default(false) and ansible_facts['os_family'] == "RedHat"
       tags: ale, ale-shellcheck
+
+    # coc.nvim needs Node 19+ (global crypto); records a suitable node path for common.vim.
+    - name: Record coc.nvim node path
+      ansible.builtin.command: just --justfile "{{ playbook_dir }}/justfile" coc-node
+      args:
+        creates: "{{ home_dir }}/.vim/coc-node-path"
+      register: coc_node_result
+      failed_when: false
+      changed_when: coc_node_result.rc == 0 and 'skipped, since' not in (coc_node_result.stdout | default(''))
+      tags: coc-node
+
+    - name: Warn if coc.nvim node path could not be recorded
+      ansible.builtin.debug:
+        msg: "coc-node failed (install nvm, then run: just coc-node): {{ coc_node_result.stderr | default(coc_node_result.msg) }}"
+      when: coc_node_result is failed
 
     - name: Display completion message
       ansible.builtin.debug:

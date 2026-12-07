@@ -1,13 +1,27 @@
 name: Test Install Script
 
+# This is the repo's test suite: an end-to-end run of the installer on a clean
+# runner, followed by assertions on what it was supposed to produce.
+#
+# There is deliberately no coverage job. The only executable code here is an
+# installer whose entire effect is mutating the host (cloning a bare repo,
+# installing packages via npm/uv/cargo/go, writing symlinks and rc files).
+# There are no pure functions and no unit-test harness, so a line-coverage
+# number would measure "did the installer run end to end" -- which is exactly
+# what this job already asserts -- rather than how well anything is tested.
+# Adding one would mean building a bats suite over install.sh first; until then
+# a coverage percentage here would be decoration, not a gate.
+
 on:
   push:
-    branches: [ main, dev-bare-repo ]
+    branches: [main, dev-bare-repo]
   pull_request:
-    branches: [ main ]
+    branches: [main]
 
 jobs:
   test-install:
+    name: Tests
+
     strategy:
       matrix:
         os: [ubuntu-latest]
@@ -15,33 +29,92 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-    - name: Checkout repository
-      uses: actions/checkout@v4
-      with:
-        submodules: recursive
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-    - name: Run install script
-      run: |
-        chmod +x .bin/install.sh
-        echo "y" | .bin/install.sh || true
-      shell: bash
+      # No `|| true` here: the installer failing is a test failure. It used to
+      # be swallowed, which hid the ansible playbook ending every run with
+      # failed=1 (npm and uv both trying to own ~/.local/bin/pyright).
+      - name: Run install script
+        run: |
+          chmod +x .bin/install.sh
+          echo "y" | .bin/install.sh
 
-    - name: Verify uv installation
-      run: |
-        if command -v uv >/dev/null 2>&1; then
-          echo "uv is installed"
-          uv --version
-        else
-          echo "uv not found in PATH"
-          exit 1
-        fi
-
-    - name: Verify created directories
-      run: |
-        for dir in ~/.config ~/.vim ~/.local/share/nvim/site/autoload; do
-          if [ -d "$dir" ]; then
-            echo "OK: $dir exists"
-          else
-            echo "MISSING: $dir"
+      - name: Verify uv installation
+        run: |
+          if ! command -v uv >/dev/null 2>&1; then
+            echo "FAIL: uv not found in PATH"
+            exit 1
           fi
-        done
+          uv --version
+
+      - name: Verify created directories
+        run: |
+          status=0
+          for dir in ~/.config ~/.config/nvim ~/.vim ~/.vim/autoload \
+            ~/.local/share/nvim/site/autoload; do
+            if [ -d "$dir" ]; then
+              echo "OK: $dir exists"
+            else
+              echo "FAIL: $dir missing"
+              status=1
+            fi
+          done
+          exit "$status"
+
+      - name: Verify the bare repo is configured
+        run: |
+          git --git-dir="$HOME/.dotfiles" rev-parse --is-bare-repository
+          showuntracked=$(git --git-dir="$HOME/.dotfiles" --work-tree="$HOME" \
+            config --get status.showUntrackedFiles)
+          if [ "$showuntracked" != "no" ]; then
+            echo "FAIL: status.showUntrackedFiles is '$showuntracked', expected 'no'"
+            exit 1
+          fi
+          echo "OK: bare repo hides untracked files"
+
+      - name: Verify the dotfiles alias was installed
+        run: |
+          count=$(grep -cF 'alias dotfiles=' "$HOME/.bashrc" || true)
+          if [ "$count" != "1" ]; then
+            echo "FAIL: expected exactly one dotfiles alias in ~/.bashrc, found $count"
+            exit 1
+          fi
+          echo "OK: dotfiles alias present exactly once"
+
+      # Every file ~/.vimrc and ~/.config/nvim/init.lua reach for has to exist,
+      # or both editors start broken. -e follows symlinks, so a dangling link
+      # into ~/vim/ fails here.
+      - name: Verify the editor config resolves
+        run: |
+          status=0
+          for f in ~/.vimrc ~/.vim/core.vim ~/.vim/common.vim ~/.vim/ale.vim \
+            ~/.config/nvim/init.lua; do
+            if [ -e "$f" ]; then
+              echo "OK: $f resolves"
+            else
+              echo "FAIL: $f missing or dangling"
+              status=1
+            fi
+          done
+          exit "$status"
+
+      # The installer's main correctness property is that it can run twice.
+      # A second run must also succeed and must not duplicate what it appends.
+      - name: Run install script again (idempotence)
+        run: |
+          echo "y" | .bin/install.sh
+
+      - name: Verify the second run changed nothing it should not have
+        run: |
+          status=0
+          for pattern in 'alias dotfiles=' 'airprompt init'; do
+            count=$(grep -cF "$pattern" "$HOME/.bashrc" || true)
+            if [ "$count" -gt 1 ]; then
+              echo "FAIL: '$pattern' appears $count times in ~/.bashrc"
+              status=1
+            else
+              echo "OK: '$pattern' appears $count time(s)"
+            fi
+          done
+          exit "$status"

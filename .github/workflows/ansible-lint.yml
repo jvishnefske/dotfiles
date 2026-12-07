@@ -8,17 +8,29 @@ on:
 
 jobs:
   ansible-lint:
+    name: Ansible Lint
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      # Versions and hashes are locked in .github/requirements/ansible-lint.txt
+      # (regenerate with the uv command at its top); wheels only, no sdists.
       - name: Install ansible-lint
         run: |
-          pip install ansible-lint
+          python -m pip install --only-binary :all: --require-hashes -r .github/requirements/ansible-lint.txt
           # install.yml uses community.general modules (npm/cargo/homebrew);
           # the collection must be present for the syntax-check rule to resolve them.
           ansible-galaxy collection install community.general
 
+      # --strict turns ansible-lint's warnings into failures, and scanning the
+      # repo instead of a fixed file list means a new playbook is linted the
+      # moment it lands. --profile production is the level the playbooks
+      # already meet; it is a ratchet, so do not lower it to get green.
       - name: Run ansible-lint
-        run: ansible-lint .bin/install.yml .bin/install-system.yml .bin/system.yml .bin/setup_vcpkg.yml
+        run: ansible-lint --strict --profile production .

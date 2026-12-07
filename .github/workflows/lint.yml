@@ -1,0 +1,55 @@
+name: Lint
+
+on:
+  push:
+    branches: [main, dev-bare-repo]
+  pull_request:
+    branches: [main]
+
+env:
+  # Pinned release, verified by checksum (see format.yml for the rationale).
+  ACTIONLINT_VERSION: 1.7.12
+  ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      # Versions and hashes are locked in .github/requirements/vint.txt
+      # (regenerate with the uv command at its top); wheels only, no sdists.
+      - name: Install vint
+        run: |
+          python -m pip install --only-binary :all: --require-hashes -r .github/requirements/vint.txt
+
+      - name: Install actionlint
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSLo "$RUNNER_TEMP/actionlint.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum --check --strict
+          tar -C "$RUNNER_TEMP/bin" -xzf "$RUNNER_TEMP/actionlint.tar.gz" actionlint
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Lint workflows (actionlint)
+        run: actionlint
+
+      # vint's default severity is warning, and warnings fail this step.
+      # vim/ultimate.vim is excluded: it is vendored verbatim from amix/vimrc,
+      # so restyling it to satisfy a linter would make it undiffable against
+      # upstream. Everything else hand-written here is in scope.
+      - name: Lint vimscript (vint)
+        run: |
+          files=(.vimrc)
+          while IFS= read -r f; do files+=("$f"); done \
+            < <(find vim -name '*.vim' ! -name 'ultimate.vim' | sort)
+          printf 'linting: %s\n' "${files[@]}"
+          vint --warning "${files[@]}"

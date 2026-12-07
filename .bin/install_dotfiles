@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 set -e
 
 DOTFILES_REPO="https://github.com/jvishnefske/dotfiles.git"
@@ -23,30 +23,6 @@ setup_bare_repo() {
 
     echo "Cloning dotfiles bare repo into $DOTFILES_DIR..."
     git clone --bare "$DOTFILES_REPO" "$DOTFILES_DIR"
-}
-
-# Initialize git submodules (e.g. oh-my-zsh, which lives at ~/ohmyzsh and is
-# symlinked from ~/.oh-my-zsh). A bare-repo checkout does NOT pull submodules,
-# so without this step zsh fails on `source $ZSH/oh-my-zsh.sh`.
-init_submodules() {
-    echo "Initializing submodules..."
-    if dotfiles submodule update --init --recursive; then
-        echo "Submodules initialized."
-    else
-        echo "Warning: 'submodule update' failed; falling back to direct clones."
-        # Fallback: clone any registered-but-empty submodules directly.
-        dotfiles config --file "$HOME/.gitmodules" --get-regexp '^submodule\..*\.path$' 2>/dev/null \
-            | while read -r _key path; do
-                local url
-                url=$(dotfiles config --file "$HOME/.gitmodules" --get "submodule.$path.url" 2>/dev/null)
-                if [ -n "$url" ] && [ ! -e "$HOME/$path/.git" ] && [ -z "$(ls -A "$HOME/$path" 2>/dev/null)" ]; then
-                    echo "  Cloning $path from $url..."
-                    rmdir "$HOME/$path" 2>/dev/null || true
-                    git clone "$url" "$HOME/$path"
-                fi
-            done
-    fi
-    return 0
 }
 
 configure_bare_repo() {
@@ -87,9 +63,14 @@ install_uv() {
     echo
     if [[ $REPLY =~ ^[Yy]$ ]]; then
         echo "Installing uv..."
-        curl -LsSf https://astral.sh/uv/install.sh | sh
-        [ -f "$HOME/.cargo/env" ] && source "$HOME/.cargo/env"
-        export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+        if [ -e /etc/NIXOS ]; then
+            # Generic Linux binaries cannot run on NixOS; use nixpkgs.
+            nix profile add nixpkgs#uv 2>/dev/null || nix profile install nixpkgs#uv
+            export PATH="$HOME/.nix-profile/bin:$PATH"
+        else
+            curl --proto '=https' --tlsv1.2 -LsSf https://astral.sh/uv/install.sh | sh
+            export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+        fi
 
         if command -v uv &>/dev/null; then
             echo "uv installed successfully."
@@ -114,11 +95,13 @@ run_ansible() {
     echo "Running ansible playbook..."
     # Use the full 'ansible' package (not ansible-core) so the playbook's
     # community.general modules (npm, cargo, homebrew) are available.
+    [ -e /etc/NIXOS ] && export UV_PYTHON_PREFERENCE=only-system
     uvx --from ansible ansible-playbook "$playbook"
 }
 
 install_shell_alias() {
     local rc="$1"
+    # shellcheck disable=SC2016  # $HOME must reach the rc file unexpanded
     local alias_line='alias dotfiles="git --git-dir=$HOME/.dotfiles --work-tree=$HOME"'
 
     [ ! -f "$rc" ] && return 0
@@ -126,7 +109,7 @@ install_shell_alias() {
     if grep -qF 'alias dotfiles=' "$rc"; then
         echo "Dotfiles alias already present in $rc"
     else
-        printf '\n# Dotfiles bare repo alias\n%s\n' "$alias_line" >> "$rc"
+        printf '\n# Dotfiles bare repo alias\n%s\n' "$alias_line" >>"$rc"
         echo "Added dotfiles alias to $rc"
     fi
 }
@@ -136,7 +119,6 @@ echo "=== Dotfiles installer ==="
 setup_bare_repo
 configure_bare_repo
 checkout_dotfiles
-init_submodules
 
 install_shell_alias "$HOME/.bashrc"
 install_shell_alias "$HOME/.zshrc"

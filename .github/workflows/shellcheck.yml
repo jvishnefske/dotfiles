@@ -8,13 +8,35 @@ on:
 
 jobs:
   shellcheck:
+    name: ShellCheck
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # severity: style is shellcheck's strictest level, so info- and
+      # style-level findings fail the job too, not just warnings.
       - name: Run ShellCheck
-        uses: ludeeus/action-shellcheck@master
+        uses: ludeeus/action-shellcheck@00cae500b08a931fb5698e11e79bfbd38e612a38 # 2.0.0
         with:
           scandir: ".bin"
-          severity: warning
+          severity: style
+
+      # The rc files in the repo root are only syntax-checked for now: they
+      # still carry shellcheck findings (an /etc/profild.d typo in .bashrc,
+      # unquoted $HOME and non-POSIX [[ ]] in .profile), and .zshrc is zsh,
+      # which shellcheck does not parse at all. Fix those and they can move up
+      # to the full shellcheck/shfmt gates above.
+      # Not on the runner image by default. Unpinned on purpose: this is the
+      # distro's own parser, and the thing being gated is .zshrc's syntax, not
+      # any particular zsh release.
+      - name: Install zsh
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zsh
+
+      - name: Check shell rc syntax
+        run: |
+          bash -n .bashrc
+          sh -n .profile
+          zsh -n .zshrc
