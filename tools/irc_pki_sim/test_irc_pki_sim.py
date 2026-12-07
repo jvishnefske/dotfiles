@@ -135,10 +135,14 @@ class PrimitiveTest(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o600)
             self.assertNotIn(b"0123456789abcdef", open(p, "rb").read())
             self.assertEqual(v.open()["pin"], "0123456789abcdef")
+            # The vaults are built outside the blocks so that each block holds
+            # exactly the one call whose failure is being asserted.
+            wrong_pass = Vault(p, "dev1", bytearray(b"wrong"))
+            wrong_owner = Vault(p, "dev2", bytearray(b"correct horse"))
             with self.assertRaises(PermissionError):
-                Vault(p, "dev1", bytearray(b"wrong")).open()
+                wrong_pass.open()
             with self.assertRaises(PermissionError):
-                Vault(p, "dev2", bytearray(b"correct horse")).open()
+                wrong_owner.open()
             blob = json.load(open(p))
             blob["ct"] = ("00" if blob["ct"][:2] != "00" else "11") + blob["ct"][2:]
             json.dump(blob, open(p, "w"))
