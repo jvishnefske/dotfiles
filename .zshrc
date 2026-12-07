@@ -137,6 +137,10 @@ alias dotfiles="git --git-dir=$HOME/.dotfiles --work-tree=$HOME"
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"   # rustfmt, rust-analyzer, stylua
 export PATH="$HOME/go/bin:$PATH"                     # gopls, goimports, shfmt
 
+# Dev tools (LSPs, linters, formatters) from the .bin/devtools flake,
+# synced into this profile by `just ansible`.
+export PATH="$HOME/.local/state/nix/profiles/dotfiles-tools/bin:$PATH"
+
 [ -f "$HOME/.local/bin/env" ] && . "$HOME/.local/bin/env"   # ~/.local/bin: prettier, black, pyright, ...
 
 # ---------- Prompt ----------
