@@ -82,15 +82,34 @@ class GrammarError(ValueError):
 
 # --------------------------------------------------------------------------- lexer
 
-_TOKEN_RE = re.compile(r"""
-    (?P<ws>\s+)
-  | (?P<REF>#[a-z0-9][a-z0-9-]{0,47})
-  | (?P<HEX>[0-9a-f]{32,256}(?![0-9a-z]))
-  | (?P<VERSION>\d{1,6}(?:\.\d{1,6}){1,3}(?![0-9a-z]))
-  | (?P<NUM>\d{1,12}(?![0-9a-z]))
-  | (?P<WORD>[a-z][a-z0-9_-]{0,31})
-  | (?P<PUNCT>[,;.])
-""", re.VERBOSE)
+WS = "ws"
+WORD, PUNCT = "WORD", "PUNCT"
+
+# One small anchored pattern per token class instead of a single alternation:
+# each stays trivially readable, and taking the first that matches at the
+# current offset is exactly the leftmost-alternative semantics one big
+# alternation had, so the order below is the whole of the lexer's tie-breaking.
+# HEX comes before VERSION and NUM, and all three before WORD, because a run
+# of hex digits would otherwise be chopped up by the narrower classes; the
+# trailing lookaheads keep a number from being split off an identifier.
+_TOKEN_RES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (WS, re.compile(r"\s+")),
+    ("REF", re.compile(r"#[a-z0-9][a-z0-9-]{0,47}")),
+    ("HEX", re.compile(r"[0-9a-f]{32,256}(?![0-9a-z])")),
+    ("VERSION", re.compile(r"\d{1,6}(?:\.\d{1,6}){1,3}(?![0-9a-z])")),
+    ("NUM", re.compile(r"\d{1,12}(?![0-9a-z])")),
+    (WORD, re.compile(r"[a-z][a-z0-9_-]{0,31}")),
+    (PUNCT, re.compile(r"[,;.]")),
+)
+
+
+def _next_token(text: str, i: int) -> tuple[str, str]:
+    """The token class and text matched at ``i``. Raises GrammarError."""
+    for kind, rx in _TOKEN_RES:
+        m = rx.match(text, i)
+        if m:
+            return kind, m.group()
+    raise GrammarError(f"unexpected character {text[i]!r} at {i}")
 
 
 @dataclass(frozen=True)
@@ -106,18 +125,14 @@ def tokenize(text: str) -> list[Token]:
     out: list[Token] = []
     i = 0
     while i < len(text):
-        m = _TOKEN_RE.match(text, i)
-        if not m:
-            raise GrammarError(f"unexpected character {text[i]!r} at {i}")
-        kind = m.lastgroup
-        val = m.group()
-        if kind == "WORD":
+        kind, val = _next_token(text, i)
+        if kind == WORD:
             kind = val if val in RESERVED else "IDENT"
-        elif kind == "PUNCT":
+        elif kind == PUNCT:
             kind = val
-        if kind != "ws":
+        if kind != WS:
             out.append(Token(kind, val, i))
-        i = m.end()
+        i += len(val)
     out.append(Token(EOF, "", len(text)))
     return out
 
@@ -134,7 +149,9 @@ def _widen_first(first: dict[str, set[str]]) -> bool:
     for nt, prods in GRAMMAR.items():
         for prod in prods:
             f = first_of_seq(prod, first)
-            if not f <= first[nt]:
+            # Spelled with issuperset, not an inverted '<=': sets are only
+            # partially ordered, so "not a subset" is not "a strict superset".
+            if not first[nt].issuperset(f):
                 first[nt] |= f
                 changed = True
     return changed
@@ -169,7 +186,7 @@ def _follow_from_prod(nt: str, prod: tuple[str, ...], first: dict[str, set[str]]
             continue
         rest = first_of_seq(prod[i + 1:], first)
         add = (rest - {EPS}) | (follow[nt] if EPS in rest else set())
-        if not add <= follow[sym]:
+        if not follow[sym].issuperset(add):
             follow[sym] |= add
             changed = True
     return changed
@@ -425,7 +442,7 @@ def check_schema(m: Msg) -> str | None:
         return f"'{m.verb} {m.noun}' is not a ceremony action"
     req, opt = rule
     have = {k for k, _ in m.clauses}
-    if not req <= have:
+    if not have.issuperset(req):
         return f"missing clauses {sorted(req - have)}"
     if have - req - opt:
         return f"unexpected clauses {sorted(have - req - opt)}"

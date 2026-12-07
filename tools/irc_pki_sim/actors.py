@@ -175,7 +175,8 @@ class Agent:
             return
         fut = asyncio.get_running_loop().create_future()
         self.waiters.append((pred, fut))
-        await asyncio.wait_for(fut, timeout)
+        async with asyncio.timeout(timeout):
+            await fut
 
     # ------------------------------------------------------------ lifecycle
     def provision(self) -> None:
@@ -277,10 +278,16 @@ class Agent:
             self._wake_waiters()
 
     def _wake_waiters(self) -> None:
-        for pred, fut in list(self.waiters):
+        # Rebuilt rather than mutated in place: a waiter whose predicate fires
+        # is dropped, everything else (already-cancelled futures included) is
+        # kept, and nothing iterates a list it is editing.
+        still_waiting = []
+        for pred, fut in self.waiters:
             if not fut.done() and pred():
                 fut.set_result(True)
-                self.waiters.remove((pred, fut))
+            else:
+                still_waiting.append((pred, fut))
+        self.waiters = still_waiting
 
     async def react(self, v: Verdict) -> None:
         """Every actor sees every sentence, including the echo of its own."""
@@ -516,11 +523,18 @@ class Agent:
                                digest=rel.digest)
                 return
 
+    @staticmethod
+    def _release_state(rel) -> str:
+        """A release's lifecycle state as the JSON-RPC reports it."""
+        if rel.published:
+            return PUBLISHED
+        return VETOED if rel.vetoes else PENDING
+
     def _release_status(self, ref: str) -> dict:
         rel = self.ledger.releases.get(ref)
         if rel is None:
             raise KeyError(f"no release {ref}")
-        state = PUBLISHED if rel.published else VETOED if rel.vetoes else PENDING
+        state = self._release_state(rel)
         devs = self.ledger.active_with_role(rel.dev_approvals, ROLE_DEVELOPER)
         sms = self.ledger.active_with_role(rel.sm_approvals, ROLE_SECMGR)
         return {"id": ref, "version": rel.version, "digest": rel.digest, "state": state,
@@ -571,7 +585,8 @@ class Agent:
     async def _read_rpc_head(reader: asyncio.StreamReader,
                              writer: asyncio.StreamWriter) -> int | None:
         """Content-Length of a valid POST /rpc, or None after replying 404."""
-        head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), HTTP_HEAD_TIMEOUT)
+        async with asyncio.timeout(HTTP_HEAD_TIMEOUT):
+            head = await reader.readuntil(b"\r\n\r\n")
         lines = head.decode("latin-1").split("\r\n")
         method, path, _ = lines[0].split(" ", 2)
         hdrs = {k.lower(): v.strip()

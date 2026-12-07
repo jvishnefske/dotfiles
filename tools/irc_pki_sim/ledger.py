@@ -51,6 +51,12 @@ IRC_ENROLLED = (ROLE_DEVELOPER, ROLE_SECMGR)
 #: Roles whose certificate the ceremony itself issues.
 CEREMONY_ROLES = (ROLE_CA, ROLE_CUSTODIAN, ROLE_SERVICE)
 
+#: Rejection reasons given by more than one rule. They are part of the ledger's
+#: observable output (the verifier prints them), so they live here as constants
+#: rather than being re-typed at each site.
+REF_IN_USE = "reference already used"
+ALREADY_APPROVED = "already approved"
+
 #: Actions only an authority may take; a rejected one is a log error.
 AUTHORITY = {(g.ISSUES, g.CERT), (g.ISSUES, g.REVOCATION), (g.PUBLISHES, g.CERT),
              (g.PUBLISHES, g.RELEASE), (g.UNLOCKS, g.TOKEN), (g.SWITCHES, g.TOKEN)}
@@ -325,7 +331,7 @@ class Ledger:
         if m.target != m.actor:
             return "a cert can only be requested for oneself"
         if m.ref in self.requests:
-            return "reference already used"
+            return REF_IN_USE
         if self.active(m.actor):
             return "already holds an active cert"
         if any(compress(c.pub) == m.get(g.KEY) for c in self.certs.values()):
@@ -354,7 +360,7 @@ class Ledger:
         if not self._cert_approver_ok(r, m.actor):
             return f"{m.actor} may not approve a cert for {r.subject}"
         if m.actor in r.approvals:
-            return "already approved"
+            return ALREADY_APPROVED
         r.approvals.append(m.actor)
         return None
 
@@ -395,7 +401,7 @@ class Ledger:
         if not tgt or tgt.serial != int(m.get(g.SERIAL)):
             return "target has no active cert with that serial"
         if m.ref in self.requests:
-            return "reference already used"
+            return REF_IN_USE
         trole = self.role(m.target)
         if trole not in IRC_ENROLLED:
             return f"{trole} certs are not revocable over irc"
@@ -414,7 +420,7 @@ class Ledger:
         if self.role(m.actor) != self._approver_role_for(r.subject):
             return f"{m.actor} may not approve this revocation"
         if m.actor in r.approvals:
-            return "already approved"
+            return ALREADY_APPROVED
         r.approvals.append(m.actor)
         return None
 
@@ -450,7 +456,7 @@ class Ledger:
         if self.role(m.actor) != ROLE_CA:
             return "only the ca asks for shares"
         if m.ref in self.share_reqs:
-            return "reference already used"
+            return REF_IN_USE
         self.share_reqs[m.ref] = {"key": m.get(g.KEY), "from": []}
         return None
 
@@ -493,7 +499,7 @@ class Ledger:
         if self.role(m.actor) != ROLE_SERVICE:
             return "only the release service submits"
         if m.ref in self.releases:
-            return "reference already used"
+            return REF_IN_USE
         self.releases[m.ref] = Release(m.get(g.VERSION), m.get(g.DIGEST), m.actor)
         return None
 
@@ -509,7 +515,7 @@ class Ledger:
         if bucket is None:
             return f"{role} may not approve releases"
         if m.actor in bucket:
-            return "already approved"
+            return ALREADY_APPROVED
         bucket.append(m.actor)
         return None
 

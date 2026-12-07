@@ -67,8 +67,10 @@ class IrcServer:
     async def stop(self) -> None:
         if self.server:
             self.server.close()
-            # Snapshot: closing a writer lets its handler run and mutate clients.
-            for w in list(self.clients.values()):
+            # close() only schedules connection_lost, and there is no await in
+            # this loop, so the handlers that remove entries from clients
+            # cannot run until after it: iterating the dict directly is safe.
+            for w in self.clients.values():
                 w.close()
             await self.server.wait_closed()
         self.log.close()

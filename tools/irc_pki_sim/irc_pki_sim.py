@@ -66,6 +66,7 @@ REPLICA_JOIN_TIMEOUT = 5
 EVENT_TIMEOUT = 60.0
 UNTIL_TIMEOUT = 30.0
 RPC_TIMEOUT = 30
+MIN_WAIT = 0.01              # never ask for a zero or negative timeout window
 ELIDE_HEX = 24               # hex runs at least this long are shortened for display
 
 CMD_RUN, CMD_VERIFY, CMD_VM, CMD_RPC, CMD_GRAMMAR = "run", "verify", "vm", "rpc", "grammar"
@@ -120,8 +121,9 @@ class Auditor:
                 raise TimeoutError(f"timed out waiting for: {what}")
             self.changed.clear()
             try:
-                await asyncio.wait_for(self.changed.wait(), left)
-            except asyncio.TimeoutError:
+                async with asyncio.timeout(left):
+                    await self.changed.wait()
+            except TimeoutError:
                 pass
 
 
@@ -192,8 +194,8 @@ class Simulation:
     async def expect(self, name: str, event: str, timeout: float = EVENT_TIMEOUT) -> dict:
         deadline = time.monotonic() + timeout
         while True:
-            ev = await asyncio.wait_for(self.events[name].get(),
-                                        max(0.01, deadline - time.monotonic()))
+            async with asyncio.timeout(max(MIN_WAIT, deadline - time.monotonic())):
+                ev = await self.events[name].get()
             if ev.get("event") == event:
                 return ev
             if ev.get("event") == EV_ERROR:
