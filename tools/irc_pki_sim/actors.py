@@ -170,12 +170,15 @@ class Agent:
         self.counter += 1
         return f"{prefix}-{self.name}-{self.counter}"
 
-    async def wait_until(self, pred, timeout: float = WAIT_TIMEOUT) -> None:
+    async def wait_until(self, pred) -> None:
+        """Block until ``pred()`` is true, at most WAIT_TIMEOUT. No timeout
+        parameter: a caller that wants a different bound wraps the call in its
+        own ``asyncio.timeout``, rather than threading one through."""
         if pred():
             return
         fut = asyncio.get_running_loop().create_future()
         self.waiters.append((pred, fut))
-        async with asyncio.timeout(timeout):
+        async with asyncio.timeout(WAIT_TIMEOUT):
             await fut
 
     # ------------------------------------------------------------ lifecycle

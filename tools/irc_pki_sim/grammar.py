@@ -159,8 +159,9 @@ def _widen_first(first: dict[str, set[str]]) -> bool:
 
 def first_sets() -> dict[str, set[str]]:
     first: dict[str, set[str]] = {nt: set() for nt in GRAMMAR}
-    while _widen_first(first):
-        pass
+    growing = True
+    while growing:
+        growing = _widen_first(first)
     return first
 
 
@@ -204,8 +205,9 @@ def _widen_follow(first: dict[str, set[str]], follow: dict[str, set[str]]) -> bo
 def follow_sets(first: dict[str, set[str]]) -> dict[str, set[str]]:
     follow: dict[str, set[str]] = {nt: set() for nt in GRAMMAR}
     follow[START].add(EOF)
-    while _widen_follow(first, follow):
-        pass
+    growing = True
+    while growing:
+        growing = _widen_follow(first, follow)
     return follow
 
 
