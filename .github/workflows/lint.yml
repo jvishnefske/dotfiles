@@ -43,13 +43,10 @@ jobs:
         run: actionlint
 
       # vint's default severity is warning, and warnings fail this step.
-      # vim/ultimate.vim is excluded: it is vendored verbatim from amix/vimrc,
-      # so restyling it to satisfy a linter would make it undiffable against
-      # upstream. Everything else hand-written here is in scope.
       - name: Lint vimscript (vint)
         run: |
           files=(.vimrc)
           while IFS= read -r f; do files+=("$f"); done \
-            < <(find vim -name '*.vim' ! -name 'ultimate.vim' | sort)
+            < <(find vim -name '*.vim' | sort)
           printf 'linting: %s\n' "${files[@]}"
           vint --warning "${files[@]}"

@@ -1,6 +1,12 @@
 # Plain zsh setup (oh-my-zsh was removed; the prompt comes from airprompt,
 # see the end of this file).
 
+# ---------- Environment ----------
+# Single-user nix install (no-op when nix is absent or installed system-wide).
+[ -r "$HOME/.nix-profile/etc/profile.d/nix.sh" ] && . "$HOME/.nix-profile/etc/profile.d/nix.sh"
+# PATH and friends are shared with bash in ~/.profile (POSIX sh).
+[ -r "$HOME/.profile" ] && emulate sh -c '. "$HOME/.profile"'
+
 # ---------- History ----------
 HISTFILE="$HOME/.zsh_history"
 HISTSIZE=50000
@@ -98,50 +104,8 @@ fi
 
 export MANPATH="/usr/local/man:$MANPATH"
 
-# You may need to manually set your language environment
-# export LANG=en_US.UTF-8
-
-# Preferred editor for local and remote sessions
-# if [[ -n $SSH_CONNECTION ]]; then
-#   export EDITOR='vim'
-# else
-#   export EDITOR='mvim'
-# fi
-
-# Compilation flags
-# export ARCHFLAGS="-arch x86_64"
- 
-# Personal aliases go here. For a full list of active aliases, run `alias`.
-
-
-#source $HOME/.profile
-#export PATH=$PATH:$HOME/.local/ollama/bin
-#export PATH=$HOME/build-scripts:$HOME/.local/bin:~/.local/venv/bin:$HOME/.local/build/depot_tools:$PATH
-
-if [ -e /home/cnh/.nix-profile/etc/profile.d/nix.sh ]; then . /home/cnh/.nix-profile/etc/profile.d/nix.sh; fi # added by Nix installer
-# alias code=flatpak run com.visualstudio.code
-#alias docker-compose="docker compose"
-#$. "$HOME/.cargo/env"
-#export PATH=$PATH:$HOME/.local/arm-gnu-toolchain-13.2.Rel1-x86_64-arm-none-eabi/bin/
-export PATH=$PATH:$HOME/.local/arm-gnu-toolchain-14.2.rel1-x86_64-arm-none-eabi/bin/
-export PATH=$PATH:$HOME/.local/node-v22.17.0-linux-x64/bin
-
-# Vcpkg environment variables
-export VCPKG_ROOT="/home/j/.local/vcpkg"
-export PATH="$VCPKG_ROOT:$PATH"
-
-# Dotfiles bare repo alias — manage tracked dotfiles with: dotfiles <git-cmd>
-alias dotfiles="git --git-dir=$HOME/.dotfiles --work-tree=$HOME"
-
-# Tool binaries for vim/ALE fixers, linters and language servers
-[ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"   # rustfmt, rust-analyzer, stylua
-export PATH="$HOME/go/bin:$PATH"                     # gopls, goimports, shfmt
-
-# Dev tools (LSPs, linters, formatters) from the .bin/devtools flake,
-# synced into this profile by `just ansible`.
-export PATH="$HOME/.local/state/nix/profiles/dotfiles-tools/bin:$PATH"
-
-[ -f "$HOME/.local/bin/env" ] && . "$HOME/.local/bin/env"   # ~/.local/bin: prettier, black, pyright, ...
+# Dotfiles bare repo alias: manage tracked dotfiles with: dotfiles <git-cmd>
+alias dotfiles='git --git-dir=$HOME/.dotfiles --work-tree=$HOME'
 
 # ---------- Prompt ----------
 # airprompt (https://github.com/jvishnefske/airprompt, installed by
@@ -151,3 +115,6 @@ if command -v airprompt >/dev/null; then
 else
     PROMPT='%F{green}%n@%m%f:%F{blue}%~%f%# '
 fi
+
+# Machine-specific settings (untracked).
+[ -r "$HOME/.zshrc.local" ] && . "$HOME/.zshrc.local"

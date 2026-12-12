@@ -2,13 +2,32 @@
 set -e
 
 # Bare repository dotfiles management
-# Usage: curl -Lks https://raw.githubusercontent.com/jvishnefske/dotfiles/main/install.sh | bash
+# Usage: curl -fsSL https://raw.githubusercontent.com/jvishnefske/dotfiles/main/.bin/install.sh | bash
 
 DOTFILES_REPO="https://github.com/jvishnefske/dotfiles.git"
 DOTFILES_DIR="$HOME/.dotfiles"
 BACKUP_DIR="$HOME/.dotfiles-backup"
 # shellcheck disable=SC2016
 DOTFILES_ALIAS='alias dotfiles="git --git-dir=$HOME/.dotfiles --work-tree=$HOME"'
+
+# Path of this script when run from a file. Empty under `curl ... | bash`,
+# where the script itself arrives on stdin, so prompts must not read stdin and
+# there is no directory to find install.yml next to.
+SCRIPT_PATH="${BASH_SOURCE[0]:-}"
+
+# Ask a y/N question. Reads stdin when the script came from a file (CI pipes
+# its answer in), otherwise the terminal; with neither, the answer is no.
+ask_yes() {
+    local reply=""
+    if [ -n "$SCRIPT_PATH" ]; then
+        read -p "$1" -n 1 -r reply || true
+    elif { exec 3</dev/tty; } 2>/dev/null; then
+        read -p "$1" -n 1 -r reply <&3 || true
+        exec 3<&-
+    fi
+    echo
+    [[ $reply =~ ^[Yy]$ ]]
+}
 
 # ---------- Platform ----------
 
@@ -104,9 +123,7 @@ check_uv() {
 
 install_uv() {
     echo "uv is not installed."
-    read -p "Would you like to install uv? (y/N): " -n 1 -r
-    echo
-    if [[ $REPLY =~ ^[Yy]$ ]]; then
+    if ask_yes "Would you like to install uv? (y/N): "; then
         echo "Installing uv..."
         if is_nixos; then
             nix_profile_add nixpkgs#uv
@@ -132,9 +149,12 @@ install_uv() {
 # ---------- Ansible ----------
 
 run_ansible() {
-    local script_dir
-    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    local playbook="$script_dir/install.yml"
+    # Prefer the playbook next to this script (a checkout under test), else
+    # the one just checked out into $HOME (curl | bash has no script dir).
+    local playbook="$HOME/.bin/install.yml"
+    if [ -n "$SCRIPT_PATH" ]; then
+        playbook="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)/install.yml"
+    fi
 
     if [ ! -f "$playbook" ]; then
         echo "Warning: install.yml not found, skipping ansible playbook."

@@ -11,8 +11,7 @@ if [ -e /etc/NIXOS ]; then
     exit 0
 fi
 
-uvx --from ansible-core ansible-playbook "$SCRIPT_DIR/system.yml" --ask-become-pass
-uvx --from ansible-core ansible-playbook "$SCRIPT_DIR/install-system.yml" --ask-become-pass -e "install_github_cli=true"
+uvx --from ansible-core ansible-playbook "$SCRIPT_DIR/system.yml" --ask-become-pass "$@"
 
 echo ""
 echo "System packages installation complete!"
