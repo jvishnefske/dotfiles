@@ -91,14 +91,17 @@ WORD, PUNCT = "WORD", "PUNCT"
 # alternation had, so the order below is the whole of the lexer's tie-breaking.
 # HEX comes before VERSION and NUM, and all three before WORD, because a run
 # of hex digits would otherwise be chopped up by the narrower classes; the
-# trailing lookaheads keep a number from being split off an identifier.
+# trailing lookaheads keep a number from being split off an identifier, and
+# keep an overlong word or reference from being split into two tokens with
+# nothing between them (which the canonical form would then print as two
+# words, the first of which can lex as HEX).
 _TOKEN_RES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (WS, re.compile(r"\s+")),
-    ("REF", re.compile(r"#[a-z0-9][a-z0-9-]{0,47}")),
+    ("REF", re.compile(r"#[a-z0-9][a-z0-9-]{0,47}(?![a-z0-9_-])")),
     ("HEX", re.compile(r"[0-9a-f]{32,256}(?![0-9a-z])")),
     ("VERSION", re.compile(r"\d{1,6}(?:\.\d{1,6}){1,3}(?![0-9a-z])")),
     ("NUM", re.compile(r"\d{1,12}(?![0-9a-z])")),
-    (WORD, re.compile(r"[a-z][a-z0-9_-]{0,31}")),
+    (WORD, re.compile(r"[a-z][a-z0-9_-]{0,31}(?![a-z0-9_-])")),
     (PUNCT, re.compile(r"[,;.]")),
 )
 
@@ -391,9 +394,15 @@ def parse(text: str) -> Msg:
     if actor_tok.value in RESERVED:
         raise GrammarError("actor name is a reserved word")
     ordered = tuple((k, clauses[k]) for k in CLAUSE_ORDER if k in clauses)
-    return Msg(actor_tok.value, _first_leaf_value(verb_n), _first_leaf_value(article_n),
-               _first_leaf_value(noun_n), ref_tok.value[1:], ordered,
-               sig_leaves[2].value if sig_leaves else "")
+    m = Msg(actor_tok.value, _first_leaf_value(verb_n), _first_leaf_value(article_n),
+            _first_leaf_value(noun_n), ref_tok.value[1:], ordered,
+            sig_leaves[2].value if sig_leaves else "")
+    # The canonical form adds the optional commas and single spaces back, so it
+    # can be longer than the text it came from. Accepting such a sentence would
+    # hand every caller a Msg whose own wire() does not parse.
+    if len(m.wire()) > MAX_SENTENCE:
+        raise GrammarError(f"canonical form longer than {MAX_SENTENCE} characters")
+    return m
 
 
 def make(actor: str, verb: str, noun: str, ref: str, article: str = "the", **clauses: str) -> Msg:
