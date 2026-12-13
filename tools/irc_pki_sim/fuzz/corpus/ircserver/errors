@@ -1,0 +1,7 @@
+0JOIN #pki
+0NICK Bad
+0NICK ok
+0USER x
+0JOIN pki
+0PRIVMSG #nope :x
+0FOO

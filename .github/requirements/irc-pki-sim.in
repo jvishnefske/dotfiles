@@ -1,0 +1,2 @@
+# Dependencies of the irc_pki_sim test job (.github/workflows/irc-pki-sim.yml).
+-r ../../tools/irc_pki_sim/requirements.txt

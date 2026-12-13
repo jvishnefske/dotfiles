@@ -1,0 +1,11 @@
+0NICK dev1
+0USER dev1 0 * :dev1
+0JOIN #pki
+1NICK dev2
+1USER dev2 0 * :dev2
+1JOIN #pki
+0PRIVMSG #pki :secmgr approves the cert #r-dev1-1 for dev1.
+1PING :x
+1PART #pki
+0QUIT :bye
+2PRIVMSG #pki :hi

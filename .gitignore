@@ -1,3 +1,7 @@
 .idea/
 .aider*
 *.swp
+
+# irc_pki_sim fuzzing: the growing corpus and crashing inputs (seeds live in fuzz/corpus)
+tools/irc_pki_sim/fuzz/work/
+tools/irc_pki_sim/fuzz/artifacts/

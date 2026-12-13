@@ -606,32 +606,50 @@ class LogEntry:
 LOG_FIELDS = 7           # seq, ts, cmd, nick, target, text, hash
 
 
+def _is_seq(field_: str) -> bool:
+    """A sequence number as the writer formats it: ASCII decimal digits."""
+    return field_.isascii() and field_.isdigit()
+
+
 def _check_line(lineno: int, parts: list[str], prev: str, last_ts: str) -> list[str]:
     """Everything that can be wrong with one already-split log line."""
     errors = []
     if parts[6] != chain(prev, "\t".join(parts[:6])):
         errors.append(f"line {lineno}: hash chain broken")
-    if int(parts[0]) != lineno:
-        errors.append(f"line {lineno}: sequence number {parts[0]}")
+    if not _is_seq(parts[0]) or int(parts[0]) != lineno:
+        errors.append(f"line {lineno}: sequence number {parts[0]!r}")
     if parts[1] < last_ts:
         errors.append(f"line {lineno}: timestamp goes backwards")
     return errors
 
 
 def read_log(run_dir: str) -> tuple[list[LogEntry], list[str]]:
-    """Read and chain-check <run_dir>/irc/server.log."""
+    """Read and chain-check <run_dir>/irc/server.log.
+
+    A damaged log is reported, never raised: the verifier exists to say what is
+    wrong with a log, so a line that is not UTF-8 or whose sequence number is
+    not a number is an error in the list, not a traceback. The file is split on
+    LF alone, as the writer writes it; text mode would also split on a stray CR
+    and report the damage as the wrong thing.
+    """
     entries: list[LogEntry] = []
     errors: list[str] = []
     prev, last_ts = GENESIS, ""
-    with open(inside(run_dir, IRC_DIR, SERVER_LOG), encoding="utf-8") as f:
-        for lineno, line in enumerate(f, 1):
+    with open(inside(run_dir, IRC_DIR, SERVER_LOG), "rb") as f:
+        for lineno, raw in enumerate(f, 1):
+            try:
+                line = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                errors.append(f"line {lineno}: not UTF-8")
+                continue
             parts = line.rstrip("\n").split("\t")
             if len(parts) != LOG_FIELDS:
                 errors.append(f"line {lineno}: expected {LOG_FIELDS} fields, got {len(parts)}")
                 continue
             errors += _check_line(lineno, parts, prev, last_ts)
             prev, last_ts = parts[6], parts[1]
-            entries.append(LogEntry(int(parts[0]), *parts[1:]))
+            if _is_seq(parts[0]):
+                entries.append(LogEntry(int(parts[0]), *parts[1:]))
     return entries, errors
 
 

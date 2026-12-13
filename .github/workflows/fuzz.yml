@@ -1,0 +1,80 @@
+name: Fuzz
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds to fuzz each target
+        required: false
+        default: '600'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  fuzz:
+    # Only tools/irc_pki_sim parses untrusted strings (IRC lines, ceremony
+    # sentences, the server log); the rest of this repository is dotfiles.
+    name: fuzz (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: tools/irc_pki_sim
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [grammar, log, ircserver, ledger]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install
+        # Versions and hashes are locked in .github/requirements/irc-pki-sim-fuzz.txt
+        # (regenerate with the uv command at its top); wheels only, no sdists.
+        run: >-
+          python -m pip install --only-binary :all: --require-hashes
+          -r ../../.github/requirements/irc-pki-sim-fuzz.txt
+      - name: Restore/save corpus
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tools/irc_pki_sim/fuzz/work/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - name: Fuzz
+        env:
+          TARGET: ${{ matrix.target }}
+          EVENT: ${{ github.event_name }}
+          INPUT_SECONDS: ${{ inputs.seconds }}
+        run: |
+          case "$EVENT" in
+            schedule) secs=600 ;;
+            workflow_dispatch) secs="${INPUT_SECONDS:-600}" ;;
+            *) secs=60 ;;
+          esac
+          case "$secs" in
+            ''|*[!0-9]*) echo "seconds must be a positive integer" >&2; exit 1 ;;
+            *) ;;
+          esac
+          mkdir -p "fuzz/work/$TARGET" fuzz/artifacts
+          python "fuzz/fuzz_$TARGET.py" \
+            -max_total_time="$secs" -timeout=25 -rss_limit_mb=2048 \
+            -artifact_prefix="fuzz/artifacts/$TARGET-" \
+            "fuzz/work/$TARGET" "fuzz/corpus/$TARGET"
+      - name: Upload crashing inputs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: tools/irc_pki_sim/fuzz/artifacts/
+          if-no-files-found: ignore

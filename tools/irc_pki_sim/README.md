@@ -14,8 +14,11 @@ python3 irc_pki_sim.py run --m 3 --n 5 --devs 7 --hsm 4 --release-m 4
 python3 irc_pki_sim.py verify run --root-fp <sha256 printed at the ceremony>
 python3 irc_pki_sim.py run --serve 300     # keep the release RPC up afterwards
 python3 irc_pki_sim.py rpc <port> release.list
-python3 -m pytest -q test_irc_pki_sim.py   # 31 tests, ~15 s
+python3 -m pytest -q                       # 40 tests, ~20 s (CI: irc-pki-sim.yml)
 ```
+
+The parsers (sentence grammar, IRC dispatch, ledger, server log) are fuzzed
+with atheris; see `fuzz/README.md`.
 
 Requirements: Python 3.11+, `softhsm2`, and the Python packages `python-pkcs11`,
 `asn1crypto` and `cryptography`. The `--vm` option also needs

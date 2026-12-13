@@ -1,0 +1,3 @@
+# Dependencies of the irc_pki_sim fuzz job (.github/workflows/fuzz.yml).
+-r ../../tools/irc_pki_sim/requirements.txt
+atheris==3.1.0
