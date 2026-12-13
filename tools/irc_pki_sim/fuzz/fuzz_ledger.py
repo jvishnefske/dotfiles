@@ -101,7 +101,7 @@ def _sentence(record: bytes) -> tuple[str, str]:
     return nick, text
 
 
-def TestOneInput(data: bytes) -> None:
+def test_one_input(data: bytes) -> None:
     if not data:
         return
     lines = list(PREFIXES[data[0] % len(PREFIXES)])
@@ -122,7 +122,7 @@ def TestOneInput(data: bytes) -> None:
 
 
 def main() -> None:
-    atheris.Setup(sys.argv, TestOneInput)
+    atheris.Setup(sys.argv, test_one_input)
     atheris.Fuzz()
 
 

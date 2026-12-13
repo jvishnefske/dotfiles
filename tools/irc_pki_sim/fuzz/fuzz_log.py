@@ -20,11 +20,10 @@ _common.setup_environment()
 with atheris.instrument_imports(include=["ledger", "safepath"]):
     from ledger import IRC_DIR, SERVER_LOG, LogWriter, read_log
 
-_SHM = "/dev/shm" if os.path.isdir("/dev/shm") else None
 
 
 def _raw(data: bytes) -> None:
-    with tempfile.TemporaryDirectory(dir=_SHM) as run:
+    with tempfile.TemporaryDirectory() as run:
         os.mkdir(os.path.join(run, IRC_DIR))
         with open(os.path.join(run, IRC_DIR, SERVER_LOG), "wb") as f:
             f.write(data)
@@ -39,7 +38,7 @@ def _round_trip(data: bytes) -> None:
     for line in data.decode("utf-8", "replace").split("\n")[:16]:
         fields = (line.split("\x1e") + ["", "", "", ""])[:4]
         records.append(tuple(fields))
-    with tempfile.TemporaryDirectory(dir=_SHM) as run:
+    with tempfile.TemporaryDirectory() as run:
         writer = LogWriter(os.path.join(run, IRC_DIR, SERVER_LOG))
         kept = []
         try:
@@ -56,7 +55,7 @@ def _round_trip(data: bytes) -> None:
     assert [(e.cmd, e.nick, e.target, e.text) for e in entries] == kept, (entries, kept)
 
 
-def TestOneInput(data: bytes) -> None:
+def test_one_input(data: bytes) -> None:
     if not data:
         return
     if data[0] & 1:
@@ -66,7 +65,7 @@ def TestOneInput(data: bytes) -> None:
 
 
 def main() -> None:
-    atheris.Setup(sys.argv, TestOneInput)
+    atheris.Setup(sys.argv, test_one_input)
     atheris.Fuzz()
 
 

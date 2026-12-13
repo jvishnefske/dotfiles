@@ -31,6 +31,10 @@ jobs:
       - name: Install SoftHSM2
         run: sudo apt-get update && sudo apt-get install -y softhsm2
       - name: Install Python dependencies
-        run: python -m pip install -r requirements.txt
+        # Versions and hashes are locked in .github/requirements/irc-pki-sim.txt
+        # (regenerate with the uv command at its top); wheels only, no sdists.
+        run: >-
+          python -m pip install --only-binary :all: --require-hashes
+          -r ../../.github/requirements/irc-pki-sim.txt
       - name: Run tests
         run: python -m pytest -q -rs
