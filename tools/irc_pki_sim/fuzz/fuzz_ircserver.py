@@ -76,7 +76,7 @@ def _step(server: IrcServer, sessions: list[_Session], who: int, line: str) -> N
         assert members <= set(server.clients), (chan, members)
 
 
-def test_one_input(data: bytes) -> None:
+def one_input(data: bytes) -> None:
     with tempfile.TemporaryDirectory() as run:
         server = IrcServer(os.path.join(run, IRC_DIR, SERVER_LOG))
         sessions = [_Session(FakeWriter()) for _ in range(3)]
@@ -93,7 +93,7 @@ def test_one_input(data: bytes) -> None:
 
 
 def main() -> None:
-    atheris.Setup(sys.argv, test_one_input)
+    atheris.Setup(sys.argv, one_input)
     atheris.Fuzz()
 
 

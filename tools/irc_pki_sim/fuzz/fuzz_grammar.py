@@ -19,7 +19,7 @@ with atheris.instrument_imports(include=["grammar"]):
     import grammar as g
 
 
-def test_one_input(data: bytes) -> None:
+def one_input(data: bytes) -> None:
     text = data.decode("utf-8", "replace")
     try:
         tokens = g.tokenize(text)
@@ -44,7 +44,7 @@ def test_one_input(data: bytes) -> None:
 
 
 def main() -> None:
-    atheris.Setup(sys.argv, test_one_input)
+    atheris.Setup(sys.argv, one_input)
     atheris.Fuzz()
 
 
