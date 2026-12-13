@@ -55,7 +55,7 @@ def _round_trip(data: bytes) -> None:
     assert [(e.cmd, e.nick, e.target, e.text) for e in entries] == kept, (entries, kept)
 
 
-def test_one_input(data: bytes) -> None:
+def one_input(data: bytes) -> None:
     if not data:
         return
     if data[0] & 1:
@@ -65,7 +65,7 @@ def test_one_input(data: bytes) -> None:
 
 
 def main() -> None:
-    atheris.Setup(sys.argv, test_one_input)
+    atheris.Setup(sys.argv, one_input)
     atheris.Fuzz()
 
 
