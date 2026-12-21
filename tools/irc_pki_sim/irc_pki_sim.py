@@ -247,9 +247,9 @@ class Simulation:
         d = root.private_numbers().private_value
         for i, r in enumerate(self.replicas):
             r["ctl"].send((OP_PROVISION, pin_from_secret(secret), d))
-            ok, pub, locked = r["ctl"].recv()
-            if ok != REPLY_OK or pub != compress(root.public_key()) or not locked:
-                raise RuntimeError(f"replica {i} failed to provision: {ok} {pub}")
+            status, payload = r["ctl"].recv()
+            if status != REPLY_OK or payload != (compress(root.public_key()), True):
+                raise RuntimeError(f"replica {i} failed to provision: {status} {payload}")
         del d
 
     async def _deal_shares(self, secret: int) -> None:
@@ -314,7 +314,7 @@ class Simulation:
     async def _step_fail_primary(self, _st: dict) -> None:
         p = self.replicas[0]["proc"]
         p.terminate()
-        p.join(REPLICA_JOIN_TIMEOUT)
+        await asyncio.to_thread(p.join, REPLICA_JOIN_TIMEOUT)
         print(f"   killed primary CA HSM replica (pid {p.pid})")
 
     async def _write_artifacts(self, st: dict) -> tuple[str, str]:

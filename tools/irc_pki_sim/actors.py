@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import inspect
 import json
 import os
 import secrets
@@ -35,7 +36,7 @@ from scenario import PENDING, PUBLISHED, VETOED
 
 ROOT_CN, ROOT_OU = "irc-pki-root", "root"
 
-# Replica control protocol: (op, *args) in, (reply, *values) out.
+# Replica control protocol: (op, *args) in, (reply, payload) out.
 OP_PROVISION, OP_LOGIN, OP_SIGN, OP_STOP = "provision", "login", "sign", "stop"
 REPLY_OK, REPLY_ERR, REPLY_SIG = "ok", "err", "sig"
 
@@ -78,21 +79,21 @@ class _Replica:
         self.label = f"ca-replica-{idx}"
         self.token: Token | None = None
 
-    def _provision(self, pin: str, d: int) -> tuple:
+    def _provision(self, pin: str, d: int) -> tuple[str, tuple[str, bool]]:
         self.token = Token(self.home, self.label)
         self.token.initialise(pin)
         self.token.login(pin)
         pub = self.token.import_private(d)
         locked = self.token.private_is_locked_down()
         self.token.logout()
-        return (REPLY_OK, compress(pub), locked)
+        return (REPLY_OK, (compress(pub), locked))
 
-    def _login(self, pin: str) -> tuple:
+    def _login(self, pin: str) -> tuple[str, None]:
         self.token = self.token or Token(self.home, self.label)
         self.token.login(pin)
         return (REPLY_OK, None)
 
-    def handle(self, op: str, args: list) -> tuple:
+    def handle(self, op: str, args: list) -> tuple[str, object]:
         if op == OP_PROVISION:
             return self._provision(*args)
         if op == OP_LOGIN:
@@ -353,7 +354,7 @@ class Agent:
                        key=compress(eph.public_key()))
 
     async def _do_leakcheck(self, _op: dict) -> None:
-        self.tell(event=EV_LEAKCHECK, **self._leakcheck())
+        self.tell(event=EV_LEAKCHECK, **await asyncio.to_thread(self._leakcheck))
 
     _INTENTS = {
         OP_REQUEST_CERT: _do_request_cert,
@@ -557,13 +558,13 @@ class Agent:
         await self.wait_until(lambda: ref in self.ledger.releases)
         return {"id": ref, "version": version, "digest": digest}
 
-    async def _rpc_status(self, params: dict) -> object:
+    def _rpc_status(self, params: dict) -> object:
         return self._release_status(params["id"])
 
-    async def _rpc_list(self, _params: dict) -> object:
+    def _rpc_list(self, _params: dict) -> object:
         return [self._release_status(r) for r in self.ledger.releases]
 
-    async def _rpc_evidence(self, params: dict) -> object:
+    def _rpc_evidence(self, params: dict) -> object:
         """Everything needed to check a release offline: the sentences and the
         certificates whose keys signed them."""
         ref = params["id"]
@@ -582,7 +583,8 @@ class Agent:
         handler = self._RPC.get(method)
         if handler is None:
             raise LookupError(method)
-        return await handler(self, params)
+        res = handler(self, params)
+        return await res if inspect.isawaitable(res) else res
 
     @staticmethod
     async def _read_rpc_head(reader: asyncio.StreamReader,
