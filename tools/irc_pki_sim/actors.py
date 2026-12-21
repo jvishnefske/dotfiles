@@ -90,7 +90,7 @@ class _Replica:
     def _login(self, pin: str) -> tuple:
         self.token = self.token or Token(self.home, self.label)
         self.token.login(pin)
-        return (REPLY_OK,)
+        return (REPLY_OK, None)
 
     def handle(self, op: str, args: list) -> tuple:
         if op == OP_PROVISION:
@@ -100,7 +100,7 @@ class _Replica:
         if op == OP_SIGN:
             return (REPLY_SIG, self.token.sign(args[0]))
         if op == OP_STOP:
-            return (REPLY_OK,)
+            return (REPLY_OK, None)
         return (REPLY_ERR, f"unknown op {op}")
 
 
@@ -419,7 +419,7 @@ class Agent:
             return
         pin = pin_from_secret(shamir_combine(got[: self.policy.m]))
         self.unlock_ref = m.ref
-        health = {i: self._replica_call(i, OP_LOGIN, pin) == (REPLY_OK,)
+        health = {i: self._replica_call(i, OP_LOGIN, pin) == (REPLY_OK, None)
                   for i in range(len(self.replicas))}
         del pin
         got.clear()

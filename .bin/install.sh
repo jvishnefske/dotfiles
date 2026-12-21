@@ -18,11 +18,12 @@ SCRIPT_PATH="${BASH_SOURCE[0]:-}"
 # Ask a y/N question. Reads stdin when the script came from a file (CI pipes
 # its answer in), otherwise the terminal; with neither, the answer is no.
 ask_yes() {
+    local prompt="$1"
     local reply=""
-    if [ -n "$SCRIPT_PATH" ]; then
-        read -p "$1" -n 1 -r reply || true
+    if [[ -n "$SCRIPT_PATH" ]]; then
+        read -p "$prompt" -n 1 -r reply || true
     elif { exec 3</dev/tty; } 2>/dev/null; then
-        read -p "$1" -n 1 -r reply <&3 || true
+        read -p "$prompt" -n 1 -r reply <&3 || true
         exec 3<&-
     fi
     echo
@@ -35,7 +36,7 @@ ask_yes() {
 # binaries (curl-installed uv, rustup toolchains, PyPI binary wheels), so tools
 # come from nixpkgs into the user's nix profile instead.
 is_nixos() {
-    [ -e /etc/NIXOS ] || grep -qs '^ID=nixos' /etc/os-release
+    [[ -e /etc/NIXOS ]] || grep -qs '^ID=nixos' /etc/os-release
 }
 
 nix_profile_add() {
@@ -45,14 +46,14 @@ nix_profile_add() {
 # ---------- Bare repo setup ----------
 
 setup_bare_repo() {
-    if [ -d "$DOTFILES_DIR" ] && git --git-dir="$DOTFILES_DIR" rev-parse --is-bare-repository &>/dev/null; then
+    if [[ -d "$DOTFILES_DIR" ]] && git --git-dir="$DOTFILES_DIR" rev-parse --is-bare-repository &>/dev/null; then
         echo "Bare repo already exists at $DOTFILES_DIR, skipping clone."
         return 0
     fi
 
-    if [ -d "$DOTFILES_DIR" ]; then
-        echo "Error: $DOTFILES_DIR exists but is not a bare repo."
-        echo "Please remove or rename it before running this script."
+    if [[ -d "$DOTFILES_DIR" ]]; then
+        echo "Error: $DOTFILES_DIR exists but is not a bare repo." >&2
+        echo "Please remove or rename it before running this script." >&2
         exit 1
     fi
 
@@ -94,7 +95,7 @@ checkout_dotfiles() {
 install_alias() {
     local shell_rc="$1"
 
-    if [ ! -f "$shell_rc" ]; then
+    if [[ ! -f "$shell_rc" ]]; then
         return 0
     fi
 
@@ -137,7 +138,7 @@ install_uv() {
         if command -v uv &>/dev/null; then
             echo "uv installed successfully."
         else
-            echo "Error: uv installation failed."
+            echo "Error: uv installation failed." >&2
             return 1
         fi
     else
@@ -152,11 +153,11 @@ run_ansible() {
     # Prefer the playbook next to this script (a checkout under test), else
     # the one just checked out into $HOME (curl | bash has no script dir).
     local playbook="$HOME/.bin/install.yml"
-    if [ -n "$SCRIPT_PATH" ]; then
+    if [[ -n "$SCRIPT_PATH" ]]; then
         playbook="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)/install.yml"
     fi
 
-    if [ ! -f "$playbook" ]; then
+    if [[ ! -f "$playbook" ]]; then
         echo "Warning: install.yml not found, skipping ansible playbook."
         return 0
     fi
@@ -179,11 +180,11 @@ AIRPROMPT_REPO="git@github.com:jvishnefske/airprompt.git"
 # airprompt is a private repo, so it is cloned over SSH. Without a key that has
 # access (or in CI, which has none) this is skipped and the plain prompt stays.
 clone_airprompt() {
-    if [ -f "$AIRPROMPT_SRC/Cargo.toml" ]; then
+    if [[ -f "$AIRPROMPT_SRC/Cargo.toml" ]]; then
         echo "airprompt source already at $AIRPROMPT_SRC"
         return 0
     fi
-    if [ -n "${CI:-}" ]; then
+    if [[ -n "${CI:-}" ]]; then
         echo "CI detected: skipping airprompt clone (private repo, no SSH key)."
         return 0
     fi
@@ -198,13 +199,13 @@ clone_airprompt() {
 
 install_airprompt() {
     clone_airprompt
-    if [ ! -f "$AIRPROMPT_SRC/Cargo.toml" ]; then
+    if [[ ! -f "$AIRPROMPT_SRC/Cargo.toml" ]]; then
         echo "Warning: $AIRPROMPT_SRC not found, skipping airprompt."
         return 0
     fi
 
     # rustup may have just been installed by the playbook in another shell.
-    if [ -f "$HOME/.cargo/env" ]; then
+    if [[ -f "$HOME/.cargo/env" ]]; then
         # shellcheck source=/dev/null
         source "$HOME/.cargo/env"
     fi
@@ -227,7 +228,7 @@ install_airprompt() {
     # Vim statusline plugin (native package, loaded automatically by Vim 9).
     local pack="$HOME/.vim/pack/airprompt/start"
     local link="$pack/airprompt"
-    if [ -e "$link" ] && [ ! -L "$link" ]; then
+    if [[ -e "$link" ]] && [[ ! -L "$link" ]]; then
         echo "Warning: $link exists and is not a symlink, leaving it alone."
     else
         mkdir -p "$pack"
@@ -239,7 +240,7 @@ install_airprompt() {
 install_airprompt_init() {
     local shell_rc="$1" shell="$2"
 
-    if [ ! -f "$shell_rc" ]; then
+    if [[ ! -f "$shell_rc" ]]; then
         return 0
     fi
 
