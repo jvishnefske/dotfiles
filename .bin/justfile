@@ -13,7 +13,7 @@ backup_dir    := env_var("HOME") + "/.dotfiles-backup"
 # Literal line written into shell rc files; $HOME must stay unexpanded.
 dotfiles_alias := 'alias dotfiles="git --git-dir=$HOME/.dotfiles --work-tree=$HOME"'
 airprompt_src := justfile_directory() + "/airprompt"
-airprompt_repo := "git@github.com:jvishnefske/airprompt.git"
+airprompt_repo := "jvishnefske/airprompt"
 
 import 'recipes/coc.just'
 import 'recipes/cpp-docs.just'
@@ -143,16 +143,21 @@ airprompt:
     #!/usr/bin/env bash
     set -eu
     src="{{airprompt_src}}"
-    # Private repo: clone over SSH, skip cleanly without access or in CI.
+    # Private repo: clone with gh when logged in, else HTTPS via git's
+    # credential helper; skip cleanly without access or in CI.
     if [ ! -f "$src/Cargo.toml" ]; then
         if [ -n "${CI:-}" ]; then
-            echo "CI detected: skipping airprompt clone (private repo, no SSH key)."
+            echo "CI detected: skipping airprompt clone (private repo)."
         else
             echo "Cloning airprompt into $src..."
-            GIT_TERMINAL_PROMPT=0 \
-            GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new}" \
-                git clone --quiet "{{airprompt_repo}}" "$src" \
-                || echo "Warning: could not clone {{airprompt_repo}} (no SSH access?)."
+            if command -v gh >/dev/null && gh auth status >/dev/null 2>&1; then
+                gh repo clone "{{airprompt_repo}}" "$src" -- --quiet \
+                    || echo "Warning: could not clone {{airprompt_repo}} with gh."
+            else
+                GIT_TERMINAL_PROMPT=0 git clone --quiet \
+                    "https://github.com/{{airprompt_repo}}.git" "$src" \
+                    || echo "Warning: could not clone {{airprompt_repo}} (run \`gh auth login\`?)."
+            fi
         fi
     fi
     if [ ! -f "$src/Cargo.toml" ]; then
