@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 echo "=== System packages installer (requires sudo) ==="
 
-if [ -e /etc/NIXOS ]; then
+if [[ -e /etc/NIXOS ]]; then
     echo "NixOS detected: system packages belong in configuration.nix"
     echo "(environment.systemPackages), not apt/dnf. Nothing to do here."
     exit 0
