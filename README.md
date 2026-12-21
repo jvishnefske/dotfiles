@@ -19,7 +19,7 @@ This:
    tools from `~/.bin/devtools` (a nix flake) into the `dotfiles-tools` nix
    profile and sets up Vim/Neovim plugins;
 5. builds [airprompt](https://github.com/jvishnefske/airprompt) when the repo is
-   reachable over SSH, and hooks it into both shells.
+   reachable (via `gh` or HTTPS), and hooks it into both shells.
 
 `~/.bin/justfile` runs the same steps one at a time (`just --list`).
 
@@ -77,6 +77,6 @@ Put untracked overrides in `~/.profile.local`, `~/.bashrc.local` or
 
 - **Dev tools missing:** install nix (https://nixos.org/download), then re-run
   `just ansible` in `~/.bin`.
-- **Plain prompt instead of airprompt:** the airprompt repo needs SSH access;
-  run `just airprompt airprompt-init` once you have it.
+- **Plain prompt instead of airprompt:** the airprompt repo is private; run
+  `gh auth login`, then `just airprompt airprompt-init`.
 - **IDEs don't see the repo:** expected for bare repos; use the `dotfiles` alias.

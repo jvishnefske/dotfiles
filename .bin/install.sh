@@ -175,24 +175,30 @@ run_ansible() {
 # ---------- airprompt ----------
 
 AIRPROMPT_SRC="$HOME/.bin/airprompt"
-AIRPROMPT_REPO="git@github.com:jvishnefske/airprompt.git"
+AIRPROMPT_REPO="jvishnefske/airprompt"
 
-# airprompt is a private repo, so it is cloned over SSH. Without a key that has
-# access (or in CI, which has none) this is skipped and the plain prompt stays.
+# airprompt is a private repo. It is cloned with `gh` when gh is logged in,
+# otherwise over HTTPS using git's credential helper. Without access (or in CI)
+# this is skipped and the plain prompt stays.
 clone_airprompt() {
     if [[ -f "$AIRPROMPT_SRC/Cargo.toml" ]]; then
         echo "airprompt source already at $AIRPROMPT_SRC"
         return 0
     fi
     if [[ -n "${CI:-}" ]]; then
-        echo "CI detected: skipping airprompt clone (private repo, no SSH key)."
+        echo "CI detected: skipping airprompt clone (private repo)."
         return 0
     fi
     echo "Cloning airprompt into $AIRPROMPT_SRC..."
-    if ! GIT_TERMINAL_PROMPT=0 \
-        GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new}" \
-        git clone --quiet "$AIRPROMPT_REPO" "$AIRPROMPT_SRC"; then
-        echo "Warning: could not clone $AIRPROMPT_REPO (no SSH access?), skipping airprompt."
+    local ok=1
+    if command -v gh &>/dev/null && gh auth status &>/dev/null; then
+        gh repo clone "$AIRPROMPT_REPO" "$AIRPROMPT_SRC" -- --quiet && ok=0
+    else
+        GIT_TERMINAL_PROMPT=0 git clone --quiet \
+            "https://github.com/$AIRPROMPT_REPO.git" "$AIRPROMPT_SRC" && ok=0
+    fi
+    if [[ $ok -ne 0 ]]; then
+        echo "Warning: could not clone $AIRPROMPT_REPO (run \`gh auth login\`?), skipping airprompt."
     fi
     return 0
 }
