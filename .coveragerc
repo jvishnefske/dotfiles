@@ -1,0 +1,13 @@
+# Coverage of tools/irc_pki_sim (.github/workflows/irc-pki-sim.yml), run from the
+# repository root so that coverage.xml paths are repo-relative.
+[run]
+source = tools/irc_pki_sim
+omit =
+    tools/irc_pki_sim/test_*.py
+    tools/irc_pki_sim/fuzz/*
+# The simulator runs its actors in multiprocessing children (spawn) and threads.
+concurrency = multiprocessing, thread
+parallel = True
+sigterm = True
+# Repo-relative paths in coverage.xml, so SonarCloud can match them to files.
+relative_files = True
