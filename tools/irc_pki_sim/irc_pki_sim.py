@@ -438,7 +438,7 @@ class Simulation:
 
     def _report(self, fp: str, leaks: dict) -> dict:
         report = verify_run(self.run_dir, fp)
-        report["secrets_leak_check"] = leaks
+        report["leak_scan"] = leaks
         report["agent_errors"] = [{"from": e["from"], "op": e.get("op"), "error": e["error"]}
                                   for e in self.errors]
         report["rpc"] = self.extra.get("releases", {})
@@ -517,7 +517,7 @@ def print_report(report: dict) -> None:
     print(f"root      {report['root_sha256']}")
     for r in report["rejected_but_expected_to_be_harmless"]:
         print(f"rejected  {r}")
-    for name, lc in sorted(report.get("secrets_leak_check", {}).items()):
+    for name, lc in sorted(report.get("leak_scan", {}).items()):
         if not lc["clean"]:
             print(f"LEAK      {name}: {lc['hits']}")
     for e in report["errors"] + [f"{e['from']}: {e['error']}"

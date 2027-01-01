@@ -77,7 +77,8 @@ away.
 
 At the end of a run, every actor scans every file in the run for its own
 passphrase, PIN and share, raw and hex-encoded. The result goes in
-`report.json` under `secrets_leak_check`. Only the actor itself can do this
+`report.json` under `leak_scan`; it names what was found where (for example
+`pin in log.txt`), never the value itself. Only the actor itself can do this
 check, because only it knows what to look for.
 
 Limits: Python cannot reliably wipe memory, and nothing here uses `mlock`. In

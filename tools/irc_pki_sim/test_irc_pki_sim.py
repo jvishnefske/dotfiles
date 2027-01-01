@@ -7,7 +7,9 @@ end-to-end ceremonies against real SoftHSM tokens (and QEMU when available).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import datetime as dt
+import io
 import itertools
 import json
 import os
@@ -475,7 +477,7 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(self.report["replica_health"], {"0": True, "1": True, "2": True})
 
     def test_no_secret_leaks_and_vaults_sealed(self):
-        lc = self.report["secrets_leak_check"]
+        lc = self.report["leak_scan"]
         self.assertEqual(len(lc), 3 + 1 + 1 + 5 + 1)
         self.assertTrue(all(v["clean"] for v in lc.values()), lc)
         self.assertIn("share", lc["custodian1"]["checked"])
@@ -557,6 +559,48 @@ class EndToEndTest(unittest.TestCase):
         vm = verify_in_vm(self._copy("vm"), self.report)
         self.assertTrue(vm["ok"], vm)
         self.assertEqual(vm["guest_chain_head"], self.report["log_head"])
+
+
+class PrintReportTest(unittest.TestCase):
+    """The summary printed at the end of a run names every leak, error and the result."""
+
+    @staticmethod
+    def _printed(report: dict) -> list:
+        from irc_pki_sim import print_report
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            print_report(report)
+        return out.getvalue().splitlines()
+
+    @staticmethod
+    def _report(**extra) -> dict:
+        report = {"log_lines": 4, "sentences": 3, "script_steps": 2, "log_head": "ab",
+                  "root_sha256": "cd", "rejected_but_expected_to_be_harmless": [],
+                  "errors": [], "ok": True}
+        report.update(extra)
+        return report
+
+    def test_clean_run_passes(self):
+        lines = self._printed(self._report(leak_scan={
+            "bob": {"clean": True, "hits": [], "checked": ["pin"]}}))
+        self.assertIn("log lines 4, sentences 3, script steps 2", lines)
+        self.assertFalse(any(line.startswith(("LEAK", "ERROR", "vm")) for line in lines))
+        self.assertEqual(lines[-1], "RESULT    PASS")
+
+    def test_names_leaks_errors_and_failure(self):
+        lines = self._printed(self._report(
+            rejected_but_expected_to_be_harmless=["late vote"],
+            leak_scan={"bob": {"clean": True, "hits": [], "checked": ["pin"]},
+                       "alice": {"clean": False, "hits": ["pin in log.txt"], "checked": ["pin"]}},
+            errors=["bad chain"], agent_errors=[{"from": "dev1", "error": "boom"}],
+            vm={"ok": False, "skipped": "no kvm"}, ok=False))
+        self.assertIn("rejected  late vote", lines)
+        self.assertIn("LEAK      alice: ['pin in log.txt']", lines)
+        self.assertFalse(any(line.startswith("LEAK      bob") for line in lines))
+        self.assertIn("ERROR     bad chain", lines)
+        self.assertIn("ERROR     dev1: boom", lines)
+        self.assertTrue(any(line.startswith("vm        FAILED: ") for line in lines))
+        self.assertEqual(lines[-1], "RESULT    FAIL")
 
 
 if __name__ == "__main__":
