@@ -14,6 +14,9 @@ env:
   STYLUA_VERSION: 2.5.2
   STYLUA_SHA256: bcb0d855e91f102f28a370e850f8566b3b44b79e6274d806ea5246837c0fd5ab
 
+permissions:
+  contents: read
+
 jobs:
   format:
     name: Format
